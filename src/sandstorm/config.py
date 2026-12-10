@@ -49,7 +49,7 @@ _MCP_ENV_VAR_PATTERN = re.compile(
     r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?\}"
 )
 _LOADED_DOTENV_VALUES: dict[str, str] = {}
-_RUNTIME_PROVIDERS = frozenset({"e2b"})
+_RUNTIME_PROVIDERS = frozenset({"e2b", "floo"})
 
 # ── mtime-based config cache ──────────────────────────────────────────────────
 
