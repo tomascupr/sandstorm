@@ -1,5 +1,7 @@
+import json
 import os
 import re
+from pathlib import Path
 from posixpath import normpath
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -13,6 +15,17 @@ PROVIDER_TOGGLE_KEYS = (
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_FOUNDRY",
 )
+
+
+def _runtime_provider_from_config_file() -> str:
+    """Read runtime.provider from sandstorm.json without importing config (cycle)."""
+    try:
+        raw = json.loads((Path.cwd() / "sandstorm.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return "e2b"
+    runtime = raw.get("runtime") if isinstance(raw, dict) else None
+    provider = runtime.get("provider") if isinstance(runtime, dict) else None
+    return provider if isinstance(provider, str) else "e2b"
 
 
 class QueryRequest(BaseModel):
@@ -39,6 +52,11 @@ class QueryRequest(BaseModel):
     )
     e2b_api_key: str | None = Field(
         None, description="E2B sandbox API key. Falls back to E2B_API_KEY env var."
+    )
+    floo_api_key: str | None = Field(
+        None,
+        description="Floo API key for runtime.provider='floo'. "
+        "Falls back to FLOO_API_KEY (or FLOO_KEY) env var.",
     )
     openrouter_api_key: str | None = Field(
         None,
@@ -207,6 +225,8 @@ class QueryRequest(BaseModel):
             self.openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
         if not self.e2b_api_key:
             self.e2b_api_key = os.environ.get("E2B_API_KEY")
+        if not self.floo_api_key:
+            self.floo_api_key = os.environ.get("FLOO_API_KEY") or os.environ.get("FLOO_KEY")
 
         uses_alternate_provider = any(os.environ.get(k) for k in PROVIDER_TOGGLE_KEYS)
         uses_custom_base_url = bool(os.environ.get("ANTHROPIC_BASE_URL"))
@@ -216,7 +236,13 @@ class QueryRequest(BaseModel):
                 "anthropic_api_key is required — pass it in the request body "
                 "or set ANTHROPIC_API_KEY in the environment"
             )
-        if not self.e2b_api_key:
+        if _runtime_provider_from_config_file() == "floo":
+            if not self.floo_api_key:
+                raise ValueError(
+                    "floo_api_key is required when runtime.provider is 'floo' — "
+                    "pass it in the request body or set FLOO_API_KEY in the environment"
+                )
+        elif not self.e2b_api_key:
             raise ValueError(
                 "e2b_api_key is required — pass it in the request body "
                 "or set E2B_API_KEY in the environment"

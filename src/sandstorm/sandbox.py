@@ -1,4 +1,8 @@
-"""E2B sandbox lifecycle: create, run agent, stream output, cleanup."""
+"""Sandbox lifecycle: create, run agent, stream output, cleanup.
+
+E2B is the default runtime provider; runtime.provider="floo" in
+sandstorm.json selects Floo sandboxes instead (see the Floo adapter below).
+"""
 
 import asyncio
 import contextlib
@@ -11,6 +15,7 @@ import time
 from collections.abc import AsyncGenerator
 from importlib.resources import files as pkg_files
 from pathlib import Path
+from types import SimpleNamespace
 
 from e2b import AsyncSandbox, NotFoundException
 
@@ -76,13 +81,194 @@ def _read_gcp_credentials() -> str | None:
         ) from exc
 
 
+# ── Floo runtime provider ─────────────────────────────────────────────────────
+# Floo sandboxes (https://getfloo.com) via the floo-sandbox Python SDK, whose
+# Sandbox API mirrors Modal's: App.lookup, Sandbox.create(app, image, env,
+# timeout), sandbox.exec(*args) with streamed stdout/stderr, and
+# sandbox.filesystem read/write. The adapter below exposes the same small
+# surface sandbox.py and files.py already use on E2B's AsyncSandbox
+# (sandbox_id, commands.run, files.write_files/read, kill, pause), so the
+# agent lifecycle above it is provider-agnostic. The SDK is imported lazily:
+# E2B-only installs do not need it. Install with `pip install floo-sandbox`.
+
+
+def _floo_sdk():
+    """Import the optional floo-sandbox SDK, with an actionable error."""
+    try:
+        import floo_sandbox
+    except ImportError as exc:
+        raise RuntimeError(
+            "runtime.provider='floo' requires the floo-sandbox package — "
+            "install it with: pip install floo-sandbox"
+        ) from exc
+    return floo_sandbox
+
+
+def _ensure_floo_api_key(api_key: str | None) -> str:
+    """Resolve the Floo key and expose it where the SDK reads it.
+
+    The SDK authenticates from FLOO_API_KEY (plus FLOO_ORG_ID for a person's
+    key acting in an org). FLOO_KEY is accepted as an alias, matching the
+    env var name Floo's MCP/API surfaces use.
+    """
+    key = api_key or os.environ.get("FLOO_API_KEY") or os.environ.get("FLOO_KEY")
+    if not key:
+        raise RuntimeError(
+            "Floo API key required when runtime.provider is 'floo' — "
+            "pass floo_api_key in the request body or set FLOO_API_KEY"
+        )
+    os.environ["FLOO_API_KEY"] = key
+    return key
+
+
+class _FlooCommands:
+    """E2B-shaped commands.run over Floo Sandbox.exec, with streaming."""
+
+    def __init__(self, sbx) -> None:
+        self._sbx = sbx
+
+    async def run(self, command, timeout=None, on_stdout=None, on_stderr=None):
+        proc = await asyncio.to_thread(
+            lambda: self._sbx.exec("bash", "-lc", command, timeout=timeout, bufsize=1)
+        )
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+
+        async def _drain(stream, parts, callback) -> None:
+            async for chunk in stream:
+                text = chunk if isinstance(chunk, str) else chunk.decode(errors="replace")
+                parts.append(text)
+                if callback is not None:
+                    callback(text)
+
+        await asyncio.gather(
+            _drain(proc.stdout, stdout_parts, on_stdout),
+            _drain(proc.stderr, stderr_parts, on_stderr),
+        )
+        exit_code = await asyncio.to_thread(proc.wait)
+        return SimpleNamespace(
+            stdout="".join(stdout_parts), stderr="".join(stderr_parts), exit_code=exit_code
+        )
+
+
+class _FlooFiles:
+    """E2B-shaped files.write_files/read over Floo's sandbox filesystem."""
+
+    def __init__(self, sbx) -> None:
+        self._filesystem = sbx.filesystem
+
+    async def write_files(self, files) -> None:
+        def _write() -> None:
+            for entry in files:
+                parent = posixpath.dirname(entry["path"])
+                if parent:
+                    self._filesystem.make_directory(parent, create_parents=True)
+                data = entry["data"]
+                self._filesystem.write_bytes(
+                    data if isinstance(data, bytes) else data.encode(), entry["path"]
+                )
+
+        await asyncio.to_thread(_write)
+
+    async def read(self, path, format="bytes"):  # noqa: A002 - mirrors E2B's signature
+        data = await asyncio.to_thread(self._filesystem.read_bytes, path)
+        return data if format == "bytes" else data.decode()
+
+
+class _FlooSandbox:
+    """Wrap a Floo Sandbox in the AsyncSandbox surface Sandstorm uses."""
+
+    def __init__(self, sbx) -> None:
+        self._sbx = sbx
+        self.commands = _FlooCommands(sbx)
+        self.files = _FlooFiles(sbx)
+
+    @property
+    def sandbox_id(self) -> str:
+        return self._sbx.object_id
+
+    async def kill(self) -> None:
+        await asyncio.to_thread(self._sbx.terminate)
+
+    async def pause(self) -> None:
+        # Only sandboxes created persistent (keep_alive runs) can pause;
+        # anything else raises and the caller's fallback kills it instead.
+        await asyncio.to_thread(self._sbx._experimental_pause)
+
+    async def set_timeout(self, timeout: int) -> None:
+        # Floo fixes lifetime at create time (persistent sandboxes live
+        # until terminated), so there is nothing to extend on reconnect.
+        logger.debug("Floo sandbox %s: set_timeout(%s) is a no-op", self.sandbox_id, timeout)
+
+
+def _floo_image(floo):
+    """Image with Node and the Agent SDK, mirroring the E2B template's job."""
+    return (
+        floo.Image.debian_slim()
+        .apt_install("nodejs", "npm", "git", "curl", "ca-certificates")
+        .run_commands(
+            "mkdir -p /home/user/.claude /opt/agent-runner"
+            " && cd /opt/agent-runner && npm init -y"
+            f" && npm install @anthropic-ai/claude-agent-sdk@{SDK_VERSION}"
+        )
+    )
+
+
+async def _create_floo_sandbox(
+    api_key: str | None,
+    timeout: int,
+    envs: dict[str, str],
+    request_id: str,
+    keep_alive: bool,
+) -> _FlooSandbox:
+    """Create a Floo sandbox running the same runner setup as E2B."""
+    _ensure_floo_api_key(api_key)
+    floo = _floo_sdk()
+
+    def _create():
+        app = floo.App.lookup(
+            os.environ.get("SANDSTORM_FLOO_APP", "sandstorm"), create_if_missing=True
+        )
+        return floo.Sandbox.create(
+            app=app,
+            image=_floo_image(floo),
+            env={**envs, "HOME": "/home/user"},
+            timeout=timeout,
+            # Persistent sandboxes can pause/resume for keep_alive sessions;
+            # one-shot runs keep the plain timeout lifetime.
+            _experimental_persistent=keep_alive,
+        )
+
+    logger.info("[%s] Creating Floo sandbox", request_id)
+    return _FlooSandbox(await asyncio.to_thread(_create))
+
+
+async def _connect_floo_sandbox(api_key: str | None, sandbox_id: str) -> _FlooSandbox:
+    """Reconnect to a paused/running Floo sandbox by id."""
+    _ensure_floo_api_key(api_key)
+    floo = _floo_sdk()
+    sbx = await asyncio.to_thread(floo.Sandbox.from_id, sandbox_id)
+    return _FlooSandbox(sbx)
+
+
 async def _create_sandbox(
     api_key: str | None,
     timeout: int,
     envs: dict[str, str],
     request_id: str,
-) -> AsyncSandbox:
+    *,
+    provider: str = "e2b",
+    floo_api_key: str | None = None,
+    keep_alive: bool = False,
+):
     """Create sandbox, falling back to base template + runtime SDK install."""
+    if provider == "floo":
+        start = time.monotonic()
+        sbx = await _create_floo_sandbox(floo_api_key, timeout, envs, request_id, keep_alive)
+        record_sandbox_creation(time.monotonic() - start, template="floo")
+        sandbox_started()
+        logger.info("[%s] Floo sandbox created: %s", request_id, sbx.sandbox_id)
+        return sbx
     with get_tracer().start_as_current_span(
         "sandbox.create", attributes={"sandstorm.template": TEMPLATE}
     ) as span:
@@ -131,7 +317,7 @@ async def _create_sandbox(
         return sbx
 
 
-async def _cleanup(task: asyncio.Task | None, sbx: AsyncSandbox, request_id: str) -> None:
+async def _cleanup(task: asyncio.Task | None, sbx, request_id: str) -> None:
     """Cancel the background command task and destroy the sandbox."""
     with get_tracer().start_as_current_span(
         "sandbox.cleanup",
@@ -170,7 +356,7 @@ async def run_agent_in_sandbox(
     sandbox_id_out: list[str] | None = None,
     binary_files: dict[str, bytes] | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Create an E2B sandbox, run the Claude Agent SDK query(), and yield messages."""
+    """Create a sandbox (E2B or Floo), run the Agent SDK query(), yield messages."""
     queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
     _queue_full_warned = False
 
@@ -200,6 +386,7 @@ async def run_agent_in_sandbox(
                     )
 
     sandstorm_config = load_sandstorm_config() or {}
+    provider = (sandstorm_config.get("runtime") or {}).get("provider", "e2b")
     task = None
 
     # Load skills from skills_dir (needed by both paths for _build_agent_config)
@@ -277,7 +464,15 @@ async def run_agent_in_sandbox(
         if gcp_creds_content:
             sandbox_envs["GOOGLE_APPLICATION_CREDENTIALS"] = _GCP_CREDENTIALS_SANDBOX_PATH
 
-        sbx = await _create_sandbox(request.e2b_api_key, timeout, sandbox_envs, request_id)
+        sbx = await _create_sandbox(
+            request.e2b_api_key,
+            timeout,
+            sandbox_envs,
+            request_id,
+            provider=provider,
+            floo_api_key=request.floo_api_key,
+            keep_alive=keep_alive,
+        )
         if sandbox_id_out is not None:
             sandbox_id_out.append(sbx.sandbox_id)
 

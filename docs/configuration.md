@@ -40,8 +40,36 @@ The initial shape is:
 }
 ```
 
-If `runtime` is omitted, Sandstorm defaults to E2B. Today `e2b` is the only runtime provider
-that ships with Sandstorm.
+If `runtime` is omitted, Sandstorm defaults to E2B. Two runtime providers ship with
+Sandstorm: `e2b` and `floo`.
+
+### Floo
+
+[Floo](https://getfloo.com) runs isolated sandboxes for agents, with a Python SDK
+(`floo-sandbox`) whose `Sandbox` API mirrors Modal's. To run Sandstorm's agent in a
+Floo sandbox instead of E2B:
+
+```bash
+pip install floo-sandbox
+```
+
+```json
+{
+  "runtime": {
+    "provider": "floo"
+  }
+}
+```
+
+Set `FLOO_API_KEY` in the environment (or pass `floo_api_key` in the request body;
+`FLOO_KEY` is accepted as an alias). A key that belongs to one org acts in it; for a
+person's key, also set `FLOO_ORG_ID` to the org to create sandboxes in. Sandboxes are
+created under a Floo app named `sandstorm` (override with `SANDSTORM_FLOO_APP`), from
+an image with Node, git, and the Claude Agent SDK installed, so no template build step
+is needed. `template_skills` does not apply on Floo: skills are uploaded per run.
+Keep-alive sessions use Floo's persistent sandboxes and pause between messages.
+
+Floo offers a 7-day free trial.
 
 **Runtime provider vs model provider:** `runtime.provider` controls where tools, files, and
 commands run. Model provider remains Anthropic, OpenRouter, Vertex AI, Bedrock, Azure Foundry,
