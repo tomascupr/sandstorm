@@ -38,7 +38,7 @@ features:
       usage_hint: "likes oat milk"
       should_escape: false
     - command: /team-remember
-      description: Remember a fact for the whole tenant (visible to every user)
+      description: Save a preference for verified members across this installation
       usage_hint: "we ship to Berlin"
       should_escape: false
     - command: /channel-remember
@@ -46,11 +46,12 @@ features:
       usage_hint: "our on-call rotation is Mon-Fri"
       should_escape: false
     - command: /forget
-      description: Forget any remembered fact containing a substring (optional scope filter)
+      description: Remove memories you added that match these words
       usage_hint: "oat milk"
       should_escape: false
     - command: /memories
-      description: List the facts Sandstorm remembers (optional scope filter)
+      description: Privately search saved preferences by keyword or scope
+      usage_hint: "[user | channel | team] [keyword]"
       should_escape: false
     - command: /model
       description: Set your model in this channel until the bot restarts

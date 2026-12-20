@@ -23,6 +23,7 @@ from .sandbox import run_agent_in_sandbox
 from .slack_access import tenant_id
 from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
+from .slack_commands import register_commands
 from .slack_context import prepare_request
 from .slack_decisions import decision_request
 from .slack_manifest import load_manifest
@@ -520,16 +521,6 @@ def create_slack_app(
         if channel and isinstance(channel, str):
             agent.brain.invalidate(team, channel)
 
-    @app.command("/brain")
-    async def handle_brain(ack, command, client, respond):
-        await ack()
-        try:
-            async with asyncio.timeout(10):
-                await agent.brain.command(client, command, respond)
-        except Exception as exc:
-            logger.warning("Company brain unavailable (%s)", type(exc).__name__)
-            await respond(text="I couldn't verify the source or your access. Please try again.")
-
     @app.event("agent_session_stopped")
     async def handle_stop(event, context):
         agent.stop(event, context)
@@ -636,174 +627,7 @@ def create_slack_app(
             channel=channel, thread_ts=run.thread_ts, user=user, text="Thanks for the feedback."
         )
 
-    def _command_scope(command) -> tuple[str | None, str | None]:
-        # On Enterprise Grid, the bot is installed on the enterprise and the
-        # sub-workspace team_id rotates per channel. Prefer enterprise_id so
-        # memories stay scoped to the whole tenant; fall back to team_id for
-        # single-workspace installs where enterprise_id is absent.
-        tenant = command.get("enterprise_id") or command.get("team_id")
-        return tenant, command.get("user_id")
-
-    def _parse_scope_filter(text: str) -> tuple[str, str | None]:
-        """Split `/memories team` or `/forget foo channel` into (remainder, scope)."""
-        stripped = text.strip()
-        for word in ("team", "channel", "user"):
-            if stripped == word:
-                return "", word
-            if stripped.startswith(word + " "):
-                return stripped[len(word) + 1 :].strip(), word
-            if stripped.endswith(" " + word):
-                return stripped[: -(len(word) + 1)].strip(), word
-        return stripped, None
-
-    @app.command("/remember")
-    async def handle_remember(ack, command, respond):
-        await ack()
-        text = (command.get("text") or "").strip()
-        if not text:
-            await respond(text="Usage: `/remember <fact>`. Example: `/remember likes oat milk`.")
-            return
-        team_id, user_id = _command_scope(command)
-        memory_store.remember(team_id, user_id, text, scope="user")
-        await respond(text=f"Remembered (user): _{text}_")
-
-    @app.command("/team-remember")
-    async def handle_team_remember(ack, command, respond):
-        await ack()
-        text = (command.get("text") or "").strip()
-        if not text:
-            await respond(
-                text="Usage: `/team-remember <fact>`. Example: `/team-remember we ship to Berlin`."
-            )
-            return
-        team_id, user_id = _command_scope(command)
-        memory_store.remember(team_id, user_id, text, scope="team")
-        await respond(text=f"Remembered (team): _{text}_")
-
-    @app.command("/channel-remember")
-    async def handle_channel_remember(ack, command, respond):
-        await ack()
-        text = (command.get("text") or "").strip()
-        channel_id = command.get("channel_id") or ""
-        if not text:
-            await respond(
-                text=(
-                    "Usage: `/channel-remember <fact>`. "
-                    "Visible to everyone who uses Sandstorm in this channel."
-                )
-            )
-            return
-        if not channel_id:
-            await respond(text="Channel-scoped memory requires a channel context.")
-            return
-        team_id, user_id = _command_scope(command)
-        memory_store.remember(team_id, user_id, text, scope="channel", channel_id=channel_id)
-        await respond(text=f"Remembered (channel): _{text}_")
-
-    @app.command("/forget")
-    async def handle_forget(ack, command, respond):
-        await ack()
-        raw = (command.get("text") or "").strip()
-        substring, scope_filter = _parse_scope_filter(raw)
-        if not substring:
-            await respond(
-                text=(
-                    "Usage: `/forget <substring> [user|channel|team]`. "
-                    "Omit the scope to match all visible memories."
-                )
-            )
-            return
-        team_id, user_id = _command_scope(command)
-        channel_id = command.get("channel_id") or None
-        deleted = memory_store.forget(
-            team_id,
-            user_id,
-            substring,
-            scope=scope_filter,  # type: ignore[arg-type]
-            channel_id=channel_id,
-        )
-        if deleted:
-            await respond(text=f"Forgot {deleted} memor{'y' if deleted == 1 else 'ies'}.")
-        else:
-            await respond(text=f"No memory matched `{substring}`.")
-
-    @app.command("/memories")
-    async def handle_memories(ack, command, respond):
-        await ack()
-        raw = (command.get("text") or "").strip()
-        _, scope_filter = _parse_scope_filter(raw)
-        team_id, user_id = _command_scope(command)
-        channel_id = command.get("channel_id") or None
-        memories = memory_store.list(
-            team_id,
-            user_id,
-            scope=scope_filter,  # type: ignore[arg-type]
-            channel_id=channel_id,
-        )
-        if not memories:
-            await respond(text="No memories yet. Use `/remember <fact>` to add one.")
-            return
-        lines = [f"{i + 1}. [{m.scope}] {m.text}" for i, m in enumerate(memories)]
-        header = (
-            "Your memories" if scope_filter is None else f"{scope_filter.capitalize()} memories"
-        )
-        await respond(text=f"{header}:\n" + "\n".join(lines))
-
-    @app.command("/model")
-    async def handle_model(ack, command, respond):
-        await ack()
-        # Slash commands do not carry thread_ts, so /model scopes to
-        # (tenant, channel, user) instead of per-thread. The override then
-        # applies to that user's next @mention or DM in this channel.
-        model = (command.get("text") or "").strip()
-        tenant = command.get("enterprise_id") or command.get("team_id") or ""
-        channel = command.get("channel_id") or ""
-        user_id = command.get("user_id") or ""
-        key = (tenant, channel, user_id)
-        if not model:
-            current = agent.models.get(key)
-            await respond(
-                text=(
-                    f"Current model override in this channel: `{current}`"
-                    if current
-                    else "No model override set in this channel."
-                )
-                + " Pass a model name to set one: `/model sonnet`."
-            )
-            return
-        if model.lower() in {"clear", "reset", "none"}:
-            agent.models.pop(key, None)
-            await respond(text="Cleared model override. Will use the configured default.")
-            return
-        agent.models[key] = model
-        await respond(text=f"Model override set for this channel: `{model}`")
-
-    @app.command("/cancel")
-    async def handle_cancel(ack, command, respond):
-        await ack()
-        from .cancellation import request_cancellation
-
-        workspace = command.get("team_id")
-        channel = command.get("channel_id") or ""
-        invoker = command.get("user_id") or ""
-        # Includes preparation (history, downloads and search), before a sandbox exists.
-        run = next(
-            (
-                active
-                for (team, room, _), active in reversed(agent.active.items())
-                if team == workspace and room == channel and active.requested_by == invoker
-            ),
-            None,
-        )
-        if run is None:
-            await respond(text="You have no in-flight run to cancel in this channel.")
-            return
-        if request_cancellation(run.run_id):
-            await respond(text=f"Requested cancellation of run `{run.run_id}`.")
-        else:
-            await respond(text="This run is already finishing.")
-
-    # ── 4.5 App Home tab ──────────────────────────────────────────────────────
+    register_commands(app, agent)
 
     @app.event("app_home_opened")
     async def handle_app_home_opened(event, client, context):
