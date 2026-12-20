@@ -3,10 +3,12 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -14,11 +16,14 @@ from pathlib import Path
 import click
 from dotenv import dotenv_values, set_key
 from e2b import AuthenticationException, SandboxException
+from pydantic import ValidationError
 
 from sandstorm import _LOG_DATEFMT, _LOG_FORMAT, __version__
 from sandstorm.config import _get_config_path
 from sandstorm.config import load_project_dotenv as load_dotenv
 from sandstorm.e2b_api import E2BApiError, webhook_request
+from sandstorm.models import QueryRequest
+from sandstorm.outcome import RunOutcome
 from sandstorm.starter_catalog import (
     StarterDefinition,
     list_starters,
@@ -48,28 +53,41 @@ class _DefaultQueryGroup(click.Group):
         return super().parse_args(ctx, args)
 
 
-def _print_event(line: str) -> None:
-    """Parse a JSON event line and print it to the appropriate stream."""
+def _cli_request(**kwargs) -> QueryRequest:
+    """Keep prompts, file contents and provider keys out of validation errors."""
     try:
-        event = json.loads(line)
-    except json.JSONDecodeError:
-        click.echo(line, nl=False)
-        return
+        return QueryRequest(**kwargs)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+        messages = []
+        for error in errors:
+            path = ".".join(map(str, error["loc"]))
+            messages.append(f"{path}: {error['msg']}" if path else error["msg"])
+        raise click.ClickException("\n".join(messages)) from exc
 
+
+def _print_event(event: dict | str) -> bool:
+    """Render a human-facing event, keeping status messages on stderr."""
+    if isinstance(event, str):
+        event = RunOutcome().consume(event)
     event_type = event.get("type")
+    printed_text = False
 
     if event_type == "assistant":
         message = event.get("message", {})
         for block in message.get("content", []):
             if block.get("type") == "text":
                 click.echo(block["text"], nl=False)
+                printed_text |= bool(block["text"])
             elif block.get("type") == "tool_use":
                 click.echo(f"[tool: {block.get('name', 'unknown')}]", nl=False, err=True)
 
     elif event_type == "result":
         subtype = event.get("subtype", "unknown")
         num_turns = event.get("num_turns", "?")
-        cost = event.get("cost_usd")
+        cost = event.get("total_cost_usd")
+        if cost is None:
+            cost = event.get("cost_usd")
         cost_str = f"${cost:.4f}" if cost is not None else "n/a"
         click.echo(
             f"\n--- Result: {subtype} | turns: {num_turns} | cost: {cost_str} ---",
@@ -81,6 +99,48 @@ def _print_event(line: str) -> None:
 
     elif event_type == "error":
         click.echo(f"Error: {event.get('error', 'unknown')}", err=True)
+    return printed_text
+
+
+def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool) -> RunOutcome:
+    """Run once and report success only after the stream and cleanup finish."""
+    from .sandbox import run_agent_in_sandbox
+
+    outcome = RunOutcome(model=request.model)
+
+    async def _run() -> None:
+        result = None
+        printed_text = False
+        async for line in run_agent_in_sandbox(request, request_id):
+            previous_error = outcome.error
+            event = outcome.consume(line)
+            if json_output:
+                click.echo(line)
+            if event.get("type") == "result" and not previous_error:
+                result = event
+            elif not json_output and not outcome.error:
+                printed_text |= _print_event(event)
+
+        if error := outcome.terminal_error:
+            if result and isinstance(result.get("errors"), list):
+                details = [item for item in result["errors"] if isinstance(item, str)]
+                if details:
+                    error += "\n" + "\n".join(details)
+            raise click.ClickException(error)
+        if result and not json_output:
+            text = result.get("result")
+            if text and not printed_text and result.get("structured_output") is None:
+                click.echo(text)
+            _print_event(result)
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt as exc:
+        click.echo("Interrupted.", err=True)
+        raise SystemExit(130) from exc
+    except (ValueError, RuntimeError, SandboxException, AuthenticationException) as exc:
+        raise click.ClickException(outcome.error or str(exc)) from exc
+    return outcome
 
 
 def _print_starter_list() -> None:
@@ -783,7 +843,12 @@ def add(
 @click.argument("prompt")
 @click.option("--model", "-m", default=None, help="Model to use.")
 @click.option("--max-turns", default=None, type=int, help="Maximum agent turns.")
-@click.option("--timeout", "-t", default=300, type=int, help="Sandbox timeout (s).")
+@click.option(
+    "--timeout",
+    "-t",
+    type=click.IntRange(5, 3600),
+    help="Sandbox timeout in seconds. Defaults to sandstorm.json or 300.",
+)
 @click.option("--json-output", is_flag=True, help="Output raw JSON lines.")
 @click.option(
     "--anthropic-api-key",
@@ -812,7 +877,7 @@ def query(
     prompt: str,
     model: str | None,
     max_turns: int | None,
-    timeout: int,
+    timeout: int | None,
     json_output: bool,
     anthropic_api_key: str | None,
     e2b_api_key: str | None,
@@ -828,9 +893,6 @@ def query(
         datefmt=_LOG_DATEFMT,
         stream=sys.stderr,
     )
-
-    from .models import QueryRequest
-    from .sandbox import run_agent_in_sandbox
 
     files: dict[str, str] | None = None
     if file_paths:
@@ -871,36 +933,20 @@ def query(
                 click.echo(f"Error: {key} is not a text file", err=True)
                 raise SystemExit(1) from exc
 
-    try:
-        request = QueryRequest(
-            prompt=prompt,
-            model=model,
-            max_turns=max_turns,
-            timeout=timeout,
-            files=files,
-            anthropic_api_key=anthropic_api_key,
-            e2b_api_key=e2b_api_key,
-            openrouter_api_key=openrouter_api_key,
-        )
-    except Exception as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
+    request = _cli_request(
+        prompt=prompt,
+        model=model,
+        max_turns=max_turns,
+        timeout=timeout,
+        files=files,
+        anthropic_api_key=anthropic_api_key,
+        e2b_api_key=e2b_api_key,
+        openrouter_api_key=openrouter_api_key,
+    )
+    _run_cli_agent(request, "cli", json_output=json_output)
 
-    async def _run() -> None:
-        async for line in run_agent_in_sandbox(request, "cli"):
-            if json_output:
-                click.echo(line)
-            else:
-                _print_event(line)
 
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt as exc:
-        click.echo("Interrupted.", err=True)
-        raise SystemExit(130) from exc
-    except (ValueError, RuntimeError, SandboxException, AuthenticationException) as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
+cli.add_command(query, name="run")
 
 
 @cli.command()
@@ -996,21 +1042,42 @@ def doctor(deep: bool) -> None:
         raise SystemExit(1)
 
 
+def _replay_tools(requested: str | None, snapshot: dict, *, slack: bool) -> list[str]:
+    """Replays never automatically repeat tool calls or inherit a Slack approval."""
+    from .config import load_sandstorm_config
+
+    tools = [name.strip() for name in (requested or "").split(",") if name.strip()]
+    if not tools:
+        return []
+    if slack:
+        raise click.ClickException("Slack replays are prompt-only. Omit --allowed-tools.")
+    project = load_sandstorm_config() or {}
+    for source in (snapshot, project):
+        allowed = source.get("allowed_tools")
+        if allowed is not None and (
+            not isinstance(allowed, list) or any(tool not in allowed for tool in tools)
+        ):
+            raise click.ClickException(
+                "Each requested tool must match the saved and current project rules when set."
+            )
+    return tools
+
+
 @cli.command()
 @click.argument("run_id")
 @click.option("--model", "-m", default=None, help="Override the model used for the replay.")
-@click.option("--budget", type=float, default=None, help="Hard cap on replay cost in USD.")
+@click.option("--budget", type=float, help="Positive SDK budget in USD, excluding sandbox costs.")
 @click.option(
     "--allowed-tools",
     default=None,
-    help="Comma-separated tool whitelist override (e.g. 'Read,Bash').",
+    help="Opt into exact tools (e.g. Read,Glob). Replays default to no tools.",
 )
 @click.option(
     "--output",
     "-o",
     type=click.Path(dir_okay=False, resolve_path=True),
     default=None,
-    help="Write a markdown diff report to this file. Default: stdout when run completes.",
+    help="Write the successful replay's Markdown report to this file. Defaults to stderr.",
 )
 @click.option("--json-output", is_flag=True, help="Stream raw JSON events to stdout.")
 @click.option("--anthropic-api-key", default=None, help="Anthropic API key.")
@@ -1027,12 +1094,11 @@ def replay(
     e2b_api_key: str | None,
     openrouter_api_key: str | None,
 ) -> None:
-    """Replay a prior run, optionally with a different model or tool set.
+    """Run a stored prompt in a fresh sandbox using current credentials.
 
-    Forks the original Agent SDK session when the run recorded a session_id, so
-    the replay starts with the same transcript but a fresh branch. Useful for
-    A/B-comparing models, seeing what a cheaper model would have done, or
-    reproducing a run while a bug fix lands in the toolset.
+    The original transcript stays in the original sandbox. Explicitly enabling
+    tools can repeat actions. Slack replays use only the requester's prompt
+    and cannot use tools or attachments.
     """
     load_dotenv()
     logging.basicConfig(
@@ -1042,93 +1108,78 @@ def replay(
         stream=sys.stderr,
     )
 
-    from .models import QueryRequest
-    from .sandbox import run_agent_in_sandbox
     from .store import run_store
 
     original = run_store.get(run_id)
     if original is None:
-        click.echo(f"Error: run_id {run_id!r} not found in run store", err=True)
-        raise SystemExit(1)
+        raise click.ClickException(f"run_id {run_id!r} not found in run store")
+    if original.status == "running":
+        raise click.ClickException("Wait until the original run has finished.")
+    # The display prompt is truncated at 100 characters and may omit constraints.
+    if not original.raw_prompt.strip():
+        raise click.ClickException("This run has no saved full prompt to replay.")
+    if budget is not None and (not math.isfinite(budget) or budget <= 0):
+        raise click.BadParameter("Use a positive, finite USD amount.", param_hint="--budget")
 
     snapshot = original.config_snapshot or {}
-    tools_override: list[str] | None = None
-    if allowed_tools is not None:
-        tools_override = [t.strip() for t in allowed_tools.split(",") if t.strip()]
-
-    try:
-        request = QueryRequest(
-            prompt=original.raw_prompt or original.prompt,
-            model=model or snapshot.get("model") or original.model,
-            max_turns=snapshot.get("max_turns"),
-            timeout=snapshot.get("timeout"),
-            files=snapshot.get("files"),
-            allowed_tools=(
-                tools_override if tools_override is not None else snapshot.get("allowed_tools")
-            ),
-            anthropic_api_key=anthropic_api_key,
-            e2b_api_key=e2b_api_key,
-            openrouter_api_key=openrouter_api_key,
-            resume=original.agent_session_id,
-            fork_session=True if original.agent_session_id else None,
-            max_budget_usd=budget,
+    slack = original.thread_ts is not None
+    if slack and ("files" in snapshot or original.raw_prompt.startswith("Thread context:\n")):
+        raise click.ClickException(
+            "This legacy Slack record may include thread history. Run a new prompt instead."
         )
-    except Exception as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
+    tools = _replay_tools(allowed_tools, snapshot, slack=slack)
+    mcp_servers = [tool.split("__", 2)[1] for tool in tools if tool.startswith("mcp__")]
 
-    import time as _time
+    request = _cli_request(
+        prompt=original.raw_prompt,
+        model=model or snapshot.get("model") or original.model,
+        max_turns=snapshot.get("max_turns"),
+        timeout=snapshot.get("timeout"),
+        files=None if slack else snapshot.get("files"),
+        output_format={} if slack else None,
+        allowed_tools=tools,
+        allowed_mcp_servers=mcp_servers,
+        allowed_skills=None if "Skill" in tools else [],
+        allowed_agents=None if {"Agent", "Task"}.intersection(tools) else [],
+        anthropic_api_key=anthropic_api_key,
+        e2b_api_key=e2b_api_key,
+        openrouter_api_key=openrouter_api_key,
+        max_budget_usd=budget,
+    )
+    request._memory_scopes = frozenset()
 
     replay_id = f"replay-{secrets.token_hex(3)}"
     click.echo(
-        f"Replaying {run_id} as {replay_id} (model={request.model or 'default'}, "
-        f"fork_session={'yes' if request.fork_session else 'no'}).",
+        f"Replaying {run_id} as {replay_id} in a fresh sandbox "
+        f"(model={request.model or 'default'}, tools={','.join(tools) or 'none'}).",
         err=True,
     )
+    if slack:
+        click.echo(
+            "Slack prompt only. Thread history, attachments, memory and approvals are excluded.",
+            err=True,
+        )
+    elif original.files_count > len(request.files or {}):
+        click.echo("Warning: some original attachments were not saved.", err=True)
 
-    start = _time.monotonic()
-    replay_cost = 0.0
-    replay_turns = 0
-    replay_model = request.model
-
-    async def _run() -> None:
-        nonlocal replay_cost, replay_turns, replay_model
-        async for line in run_agent_in_sandbox(request, replay_id):
-            if json_output:
-                click.echo(line)
-            else:
-                _print_event(line)
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "result":
-                replay_cost = float(event.get("total_cost_usd") or event.get("cost_usd") or 0.0)
-                replay_turns = int(event.get("num_turns") or 0)
-                replay_model = event.get("model") or replay_model
-
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt as exc:
-        click.echo("Interrupted.", err=True)
-        raise SystemExit(130) from exc
-    except (ValueError, RuntimeError, SandboxException, AuthenticationException) as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
-
-    duration = _time.monotonic() - start
+    outcome = _run_cli_agent(request, replay_id, json_output=json_output)
     report_lines = _format_replay_report(
         original=original,
         replay_id=replay_id,
-        replay_cost=replay_cost,
-        replay_turns=replay_turns,
-        replay_duration=duration,
-        replay_model=replay_model,
+        replay_cost=outcome.cost_usd,
+        replay_turns=outcome.num_turns,
+        replay_duration=time.monotonic() - outcome.started,
+        replay_model=outcome.model,
         budget=budget,
     )
     report = "\n".join(report_lines)
     if output:
-        Path(output).write_text(report + "\n")
+        try:
+            Path(output).write_text(report + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise click.ClickException(
+                f"Replay completed, but the report could not be saved to {output}: {exc}"
+            ) from exc
         click.echo(f"\nReport written to {output}", err=True)
     else:
         click.echo("\n" + report, err=True)
@@ -1175,44 +1226,42 @@ def _format_replay_report(
     *,
     original,
     replay_id: str,
-    replay_cost: float,
-    replay_turns: int,
+    replay_cost: float | None,
+    replay_turns: int | None,
     replay_duration: float,
     replay_model: str | None,
     budget: float | None,
 ) -> list[str]:
-    """Build a markdown diff table comparing the replay to the original run."""
+    """Build a Markdown table without treating missing metrics as zero."""
 
-    def _delta(new: float, old: float | None) -> str:
-        if old is None:
+    def _delta(new: float | None, old: float | None) -> str:
+        if old is None or new is None:
             return "n/a"
         diff = new - old
-        pct = (diff / old * 100) if old else 0.0
+        pct = f" ({diff / old:+.1%})" if old else ""
         arrow = "↓" if diff < 0 else ("↑" if diff > 0 else "→")
-        return f"{arrow} {diff:+.4f} ({pct:+.1f}%)"
+        return f"{arrow} {diff:+.4f}{pct}"
 
+    cost = f"{replay_cost:.4f}" if replay_cost is not None else "n/a"
     lines = [
         f"# Replay report: {original.id} → {replay_id}",
         "",
-        "| Metric       | Original              | Replay                | Δ |",
-        "| ------------ | --------------------- | --------------------- | -- |",
-        f"| Model        | {original.model or 'default'} | {replay_model or 'default'} | — |",
-        f"| Cost (USD)   | {original.cost_usd if original.cost_usd is not None else 'n/a'} | "
-        f"{replay_cost:.4f} | {_delta(replay_cost, original.cost_usd)} |",
-        f"| Turns        | {original.num_turns if original.num_turns is not None else 'n/a'} | "
-        f"{replay_turns} | "
-        f"{_delta(float(replay_turns), float(original.num_turns or 0) or None)} |",
+        "| Metric | Original | Replay | Δ |",
+        "| --- | --- | --- | --- |",
+        f"| Model | {original.model or 'default'} | {replay_model or 'default'} | n/a |",
+        f"| Cost (USD) | {original.cost_usd if original.cost_usd is not None else 'n/a'} | "
+        f"{cost} | {_delta(replay_cost, original.cost_usd)} |",
+        f"| Turns | {original.num_turns if original.num_turns is not None else 'n/a'} | "
+        f"{replay_turns if replay_turns is not None else 'n/a'} | "
+        f"{_delta(replay_turns, original.num_turns)} |",
         f"| Duration (s) | "
         f"{original.duration_secs if original.duration_secs is not None else 'n/a'} | "
-        f"{replay_duration:.1f} | "
-        f"{_delta(replay_duration, original.duration_secs)} |",
+        f"{replay_duration:.1f} | {_delta(replay_duration, original.duration_secs)} |",
     ]
     if budget is not None:
-        lines.append(f"| Budget cap   | n/a                   | ${budget:.2f}              | — |")
+        lines.append(f"| SDK budget | n/a | USD {budget:g} | n/a |")
     lines.append("")
-    lines.append(
-        f"> Forked session: {'yes' if original.agent_session_id else 'no prior session_id saved'}"
-    )
+    lines.append("> Replayed the saved prompt in a fresh sandbox.")
     return lines
 
 

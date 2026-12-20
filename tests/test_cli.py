@@ -57,6 +57,103 @@ class TestCli:
         assert "handled: hello from cli" in result.output
         assert seen["request_id"] == "cli"
 
+    @pytest.mark.parametrize("command", ["query", "run"])
+    @pytest.mark.parametrize("timeout", [None, 42])
+    def test_query_defers_to_project_timeout(self, tmp_path, monkeypatch, command, timeout):
+        from sandstorm.config import _build_agent_config, load_sandstorm_config
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+        monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
+        (tmp_path / "sandstorm.json").write_text('{"timeout": 123}')
+        seen = {}
+        monkeypatch.setattr(
+            "sandstorm.sandbox.run_agent_in_sandbox", _make_fake_run_agent_in_sandbox(seen)
+        )
+        args = [command, "test"]
+        if timeout:
+            args.extend(["--timeout", str(timeout)])
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert seen["request"].timeout == timeout
+        config, _ = _build_agent_config(seen["request"], load_sandstorm_config(), {})
+        assert config["timeout"] == (timeout or 123)
+
+    @pytest.mark.parametrize("as_json", [True, False])
+    @pytest.mark.parametrize(
+        "events, expected",
+        [
+            ([], "without a result"),
+            ([{"type": "error", "error": "cancelled by user"}], "cancelled by user"),
+            ([{"type": "result", "subtype": "error_max_turns"}], "error_max_turns"),
+            (
+                [{"type": "result", "is_error": True, "subtype": "success"}],
+                "Agent execution failed",
+            ),
+            (
+                [
+                    {"type": "result", "subtype": "success"},
+                    {"type": "error", "error": "cleanup failed"},
+                ],
+                "cleanup failed",
+            ),
+        ],
+    )
+    def test_failed_query_has_nonzero_status(
+        self, tmp_path, monkeypatch, as_json, events, expected
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+        monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
+
+        async def run(*args):
+            for event in events:
+                yield json.dumps(event)
+
+        monkeypatch.setattr("sandstorm.sandbox.run_agent_in_sandbox", run)
+        args = ["run", "explain"] + (["--json-output"] if as_json else [])
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 1
+        assert expected in result.stderr
+        assert "Result: success" not in result.stderr
+        assert [json.loads(line) for line in result.stdout.splitlines()] == (
+            events if as_json else []
+        )
+
+    def test_query_prints_total_cost_over_legacy_cost(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+        monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
+
+        async def run(*args):
+            yield '{"type":"result","subtype":"success","cost_usd":2.5,"total_cost_usd":0}'
+
+        monkeypatch.setattr("sandstorm.sandbox.run_agent_in_sandbox", run)
+        result = CliRunner().invoke(cli, ["query", "test"])
+        assert result.exit_code == 0 and "cost: $0.0000" in result.stderr
+
+    @pytest.mark.parametrize("with_assistant", [True, False])
+    def test_query_prints_final_answer_once(self, monkeypatch, with_assistant):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+        monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
+
+        async def run(*args):
+            if with_assistant:
+                yield '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+            yield '{"type":"result","subtype":"success","result":"ok"}'
+
+        monkeypatch.setattr("sandstorm.sandbox.run_agent_in_sandbox", run)
+        result = CliRunner().invoke(cli, ["query", "test"])
+        assert result.exit_code == 0 and result.stdout.strip() == "ok"
+
+    def test_validation_failure_keeps_private_prompt_out_of_stderr(self, monkeypatch):
+        _disable_dotenv(monkeypatch)
+        monkeypatch.delenv("E2B_API_KEY", raising=False)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+        result = CliRunner().invoke(cli, ["query", "private prompt"])
+        assert result.exit_code == 1
+        assert "e2b_api_key is required" in result.stderr
+        assert "private" not in result.stderr and "input_value" not in result.stderr
+
     def test_query_rejects_binary_uploads(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
         monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
@@ -954,7 +1051,7 @@ class TestReplay:
         assert result.exit_code == 1
         assert "not found" in result.output
 
-    def test_replay_forks_session_and_reports_metrics(self, tmp_path, monkeypatch):
+    def test_replay_starts_fresh_and_reports_metrics(self, tmp_path, monkeypatch):
         _disable_dotenv(monkeypatch)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
         monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
@@ -1002,16 +1099,14 @@ class TestReplay:
         )
         assert result.exit_code == 0, result.output
 
-        # Verify replay used the raw_prompt + forked the original session
+        # A new sandbox cannot read the previous sandbox's SDK transcript.
         req = seen["request"]
         assert req.prompt == "compare these two competitor pricing pages"
         assert req.model == "claude-haiku-4-5-20251001"
-        assert req.resume == "sess_original_abc"
-        assert req.fork_session is True
+        assert req.resume is None and req.fork_session is None
+        assert req.allowed_tools == []
         assert req.max_budget_usd == 0.05
 
-        # Report written to stderr (CliRunner captures stderr with output by default
-        # when mix_stderr=True, which is the default).
-        assert "Replay report" in result.output
+        assert "Replay report" in result.stderr
         assert "orig-1" in result.output
         assert "claude-haiku-4-5-20251001" in result.output
