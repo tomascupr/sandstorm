@@ -16,7 +16,6 @@ def _isolate_stores(tmp_path, monkeypatch):
     runs = RunStore(path=tmp_path / "runs.jsonl")
     mems = MemoryStore(path=tmp_path / "memories.jsonl")
     monkeypatch.setattr("sandstorm.store.run_store", runs)
-    monkeypatch.setattr("sandstorm.app_home.run_store", runs)
     monkeypatch.setattr("sandstorm.memory.memory_store", mems)
     monkeypatch.setattr("sandstorm.app_home.memory_store", mems)
     monkeypatch.setattr("sandstorm.cancellation._active_runs", {})

@@ -72,8 +72,7 @@ class Workspace:
             SUCCESS,
         ]
         self.store = RunStore(tmp_path / "runs.jsonl")
-        monkeypatch.setattr(slack, "run_store", self.store)
-        monkeypatch.setattr("sandstorm.app_home.run_store", self.store)
+        monkeypatch.setattr("sandstorm.store.run_store", self.store)
         monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-fake")
         monkeypatch.setenv("SLACK_SIGNING_SECRET", "fake-secret")
         monkeypatch.setenv("SANDSTORM_SLACK_SEARCH", "1")
@@ -82,7 +81,7 @@ class Workspace:
         monkeypatch.delenv("SANDSTORM_SLACK_APPROVAL_TOOLS", raising=False)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
         monkeypatch.setenv("E2B_API_KEY", "fake")
-        monkeypatch.setattr(slack, "run_agent_in_sandbox", self.run)
+        monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", self.run)
 
         async def api_call(client, api_method, **kwargs):
             payload = kwargs.get("json") or kwargs.get("params") or kwargs.get("data") or {}
@@ -319,7 +318,7 @@ def test_concurrent_followup_uses_new_session(workspace, monkeypatch):
         async for line in w.run(request, run_id, **kwargs):
             yield line
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", run)
 
     async def send():
         first = asyncio.create_task(w.dispatch(message()))
@@ -348,7 +347,7 @@ def test_stop_for_a_finished_stream_cannot_cancel_its_follow_up(workspace, monke
         await cancellation.cancellation_event(run_id).wait()
         yield json.dumps({"type": "error", "error": "cancelled by user"})
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", run)
     reply = message(channel="C1", thread_ts="100.001", ts="105.123")
     stop = {
         "type": "agent_session_stopped",
@@ -383,7 +382,7 @@ def test_native_stop_is_thread_scoped_and_cancels_once(workspace, monkeypatch):
         await asyncio.wait_for(cancellation.cancellation_event(run_id).wait(), 2)
         yield json.dumps({"type": "error", "error": "cancelled by user"})
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", run)
     stop = {
         "type": "agent_session_stopped",
         "user": "U2",
@@ -541,7 +540,7 @@ def test_signed_http_retries_ack_before_the_sandbox_finishes(workspace, monkeypa
         async for line in workspace.run(request, run_id, **kwargs):
             yield line
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", hold)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", hold)
 
     async def send():
         data = json.dumps(envelope(message("Signed request")))
@@ -609,7 +608,7 @@ def test_one_tool_approval_is_private_and_bound_to_requester(workspace, monkeypa
         async for line in w.run(request, run_id, **kwargs):
             yield line
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", run)
 
     async def send():
         task = asyncio.create_task(w.dispatch(message("Use a tool", channel="C1")))
@@ -651,7 +650,7 @@ def test_approval_session_suspends_and_continues_after_decision(workspace, monke
             assert not await decision
         yield json.dumps({**SUCCESS, "result": "Declined."})
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", run)
     w.send(message("Draft a plan file"))
     assert [s["status"] for s in w.api("agents.sessions.setStatus")] == [
         "processing",

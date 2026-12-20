@@ -169,7 +169,7 @@ def test_changed_update_withholds_entire_progress_check(w, decision, monkeypatch
         w.responses["conversations.replies"] = {"messages": []}
         yield json.dumps({**SUCCESS, "result": "Incorrect approval"})
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", delayed)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", delayed)
     w.send(message(f"Check {decision.id}"), event_id="review")
     assert "Incorrect approval" not in str(w.calls)
     assert w.store.list()[0]["error"] == "source_changed"

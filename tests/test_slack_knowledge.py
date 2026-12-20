@@ -386,7 +386,7 @@ def test_edit_while_synthesis_is_running_withholds_the_answer(w, monkeypatch):
         w.responses["conversations.info"] = {"channel": public(is_private=True)}
         yield json.dumps({**SUCCESS, "result": "This must never be shown"})
 
-    monkeypatch.setattr(slack, "run_agent_in_sandbox", delayed)
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", delayed)
     w.send(ask(), event_id="Ev2")
     assert "never be shown" not in str(w.calls)
     assert w.store.list()[0]["error"] == "source_changed"
@@ -639,7 +639,9 @@ def test_slash_cancel_during_preparation_is_requester_only(w, monkeypatch):
             await task
             assert finished.is_set()
 
-    monkeypatch.setattr(slack, "prepare_request", lambda _client, **kw: paused(**kw))
+    monkeypatch.setattr(
+        "sandstorm.slack_agent.prepare_request", lambda _client, **kw: paused(**kw)
+    )
     asyncio.run(check())
     assert not w.runs and not w.api("chat.postMessage")
 

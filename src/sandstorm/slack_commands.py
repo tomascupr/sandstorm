@@ -14,7 +14,7 @@ from .slack_blocks import button, excerpt, section
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
 
-    from .slack import SlackAgent
+    from .slack_agent import SlackAgent
 
 logger = logging.getLogger(__name__)
 _SCOPE: dict[str, MemoryScope] = {

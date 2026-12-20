@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from . import cancellation
+from . import cancellation, store
 from .config import load_sandstorm_config
 from .memory import memory_store
 from .slack_access import full_member, is_admin, public_membership, tenant_id
@@ -16,7 +16,7 @@ from .slack_approvals import approval_tools
 from .slack_blocks import button, excerpt, plain, section
 from .slack_brain import brain_enabled
 from .slack_search import search_enabled
-from .store import Run, run_store
+from .store import Run
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
@@ -107,8 +107,8 @@ def _activity(team: str, user: str, workspace: str) -> list[dict]:
     def running(run: Run) -> bool:
         return mine(run) and run.status == "running" and cancellation.is_registered(run.id)
 
-    active = run_store.find_most_recent(running)
-    latest = run_store.find_most_recent(mine)
+    active = store.run_store.find_most_recent(running)
+    latest = store.run_store.find_most_recent(mine)
     if not latest:
         return [section("No Sandstorm runs yet. Start in Messages or mention me in a thread.")]
     blocks = []
@@ -295,7 +295,7 @@ def register_home_actions(app: AsyncApp) -> None:
             except OSError:
                 notice = "I couldn't remove that preference. Try again or contact the app owner."
         elif action["action_id"] == "sandstorm_cancel_run":
-            run = run_store.get(value)
+            run = store.run_store.get(value)
             if (
                 run
                 and run.user_id == user

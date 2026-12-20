@@ -137,7 +137,6 @@ def test_sandbox_memory_matches_verified_audience(
 
 
 def test_forgetting_a_preference_invalidates_the_thread_sandbox_after_restart(w, monkeypatch):
-    from sandstorm import slack
     from sandstorm.config import _build_agent_config
     from sandstorm.store import RunStore
 
@@ -149,7 +148,7 @@ def test_forgetting_a_preference_invalidates_the_thread_sandbox_after_restart(w,
     assert w.runs[-1][2]["sandbox_id"] == "sandbox-1"
     command(w, "costs", name="/forget", user="U1")
     assert "show all costs" not in _build_agent_config(previous, {}, {})[0]["system_prompt"]
-    monkeypatch.setattr(slack, "run_store", RunStore(w.store._path))
+    monkeypatch.setattr("sandstorm.store.run_store", RunStore(w.store._path))
     w.send(message("Third", ts="102.123", thread_ts="100.001"), event_id="Ev3")
     request, _, options = w.runs[-1]
     assert not request.resume and options["sandbox_id"] is None
