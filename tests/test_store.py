@@ -386,3 +386,15 @@ class TestRunsEndpoint:
             assert data[1]["id"] == "test-1"
             assert data[1]["status"] == "completed"
             assert data[1]["cost_usd"] == 0.05
+            assert client.get("/runs?limit=1").json() == data[:1]
+            assert client.get("/runs?limit=0").status_code == 422
+
+
+def test_store_persists_workspace_scope_with_private_permissions(tmp_path):
+    path = tmp_path / "runs.jsonl"
+    store = RunStore(path=path)
+    store.create("id", "task", None, slack_workspace_id="T1", slack_shared=True)
+    store.complete("id")
+    assert path.stat().st_mode & 0o777 == 0o600
+    run = RunStore(path=path).get("id")
+    assert run.slack_workspace_id == "T1" and run.slack_shared

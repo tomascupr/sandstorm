@@ -138,7 +138,7 @@ class TestSecurityGuarantees:
 
     def test_unauthorized_never_executes_sandbox(self, client):
         """Unauthorized requests must never reach sandbox execution."""
-        with patch("sandstorm.sandbox.run_agent_in_sandbox") as mock_sandbox:
+        with patch("sandstorm.main.run_agent_in_sandbox") as mock_sandbox:
             mock_sandbox.return_value = AsyncMock()
 
             response = client.post("/query", json={"prompt": "test"})
@@ -256,3 +256,4 @@ class TestLogging:
         assert response.status_code == 401
         log_text = " ".join([record.message for record in caplog.records])
         assert full_token not in log_text
+        assert full_token[:8] not in log_text

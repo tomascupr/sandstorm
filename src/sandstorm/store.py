@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -34,6 +35,8 @@ class Run:
     user_id: str | None = None
     channel_id: str | None = None
     thread_ts: str | None = None
+    slack_workspace_id: str | None = None
+    slack_shared: bool = False
     # Only the keys explicitly allowed by `_CONFIG_SNAPSHOT_KEYS` are written here;
     # env / secret / mcp_servers values are intentionally excluded to keep the
     # JSONL file free of credentials.
@@ -86,7 +89,8 @@ class RunStore:
             return
         try:
             tmp = self._path.with_suffix(self._path.suffix + ".compact")
-            with tmp.open("w") as f:
+            with os.fdopen(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f:
+                os.fchmod(f.fileno(), 0o600)
                 for run in self._runs:
                     f.write(json.dumps(run.to_dict()) + "\n")
             tmp.replace(self._path)
@@ -111,6 +115,8 @@ class RunStore:
         user_id: str | None = None,
         channel_id: str | None = None,
         thread_ts: str | None = None,
+        slack_workspace_id: str | None = None,
+        slack_shared: bool = False,
         config_snapshot: dict | None = None,
     ) -> Run:
         run = Run(
@@ -126,6 +132,8 @@ class RunStore:
             user_id=user_id,
             channel_id=channel_id,
             thread_ts=thread_ts,
+            slack_workspace_id=slack_workspace_id,
+            slack_shared=slack_shared,
             config_snapshot=config_snapshot,
         )
         # If deque is full, evict the oldest and remove from index
@@ -234,8 +242,10 @@ class RunStore:
 
     def _append_to_file(self, run: Run) -> None:
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a") as f:
+            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY
+            with os.fdopen(os.open(self._path, flags, 0o600), "a") as f:
+                os.fchmod(f.fileno(), 0o600)
                 f.write(json.dumps(run.to_dict()) + "\n")
         except OSError:
             logger.warning("RunStore: failed to write to %s", self._path, exc_info=True)

@@ -53,10 +53,10 @@ def mock_sandbox():
     async def _mock_generator(*args, **kwargs):
         yield '{"type": "status", "status": "running"}'
         yield '{"type": "output", "output": "test output"}'
-        yield '{"type": "status", "status": "completed"}'
+        yield '{"type": "result", "subtype": "success"}'
 
     with patch(
-        "sandstorm.sandbox.run_agent_in_sandbox",
+        "sandstorm.main.run_agent_in_sandbox",
         side_effect=_mock_generator,
     ) as mock:
         yield mock

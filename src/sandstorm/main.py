@@ -10,7 +10,6 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from e2b import AuthenticationException, SandboxException
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -23,6 +22,7 @@ from .config import load_sandstorm_config
 from .e2b_api import webhook_request
 from .memory import memory_store
 from .models import QueryRequest
+from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
 from .store import build_config_snapshot, run_store
 from .telemetry import (
@@ -159,13 +159,15 @@ async def _setup_triggers(app: FastAPI):
             raw_prompt=prompt,
         )
         cancellation.register_run(req_id)
+        outcome = RunOutcome()
         try:
-            async for _line in run_agent_in_sandbox(request, req_id):
-                pass
+            async for line in run_agent_in_sandbox(request, req_id):
+                outcome.consume(line)
         except Exception:
             logger.exception("[%s] trigger %s failed", req_id, trigger.name)
-            run_store.fail(req_id, "trigger execution failed")
+            outcome.error = "trigger execution failed"
         finally:
+            outcome.finish(run_store, req_id)
             cancellation.unregister_run(req_id)
 
     for trigger in triggers:
@@ -284,8 +286,10 @@ async def dashboard():
     summary="List runs",
     description="Returns recent agent runs, newest first.",
 )
-async def list_runs(token: str | None = Depends(verify_api_token)):
-    return run_store.list()
+async def list_runs(
+    limit: int = Query(50, ge=1, le=1000), token: str | None = Depends(verify_api_token)
+):
+    return run_store.list(limit=limit)
 
 
 @app.get("/health", summary="Health check", description="Returns 200 if the server is running.")
@@ -381,12 +385,7 @@ async def e2b_webhook(request: Request):
 )
 async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
     req_id = uuid.uuid4().hex[:8]
-    logger.info(
-        "[%s] Query received: prompt=%s model=%s",
-        req_id,
-        request.prompt[:80],
-        request.model,
-    )
+    logger.info("[%s] Query received (%d characters)", req_id, len(request.prompt))
 
     if request.remember:
         memory_store.remember(request.team_id, request.user_id, request.remember)
@@ -400,6 +399,7 @@ async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
             files_count=len(request.files) if request.files else 0,
             team_id=request.team_id,
             user_id=request.user_id,
+            channel_id=request.channel_id,
             raw_prompt=request.prompt,
             config_snapshot=build_config_snapshot(
                 {
@@ -412,10 +412,7 @@ async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
             ),
         )
         cancellation.register_run(req_id)
-        cost_usd = None
-        num_turns = None
-        model = request.model
-        agent_session_id: str | None = None
+        outcome = RunOutcome(model=request.model)
         with get_tracer().start_as_current_span(
             "query",
             attributes={
@@ -427,47 +424,36 @@ async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
         ) as span:
             try:
                 async for line in run_agent_in_sandbox(request, req_id):
-                    # Extract metadata from streamed messages
-                    try:
-                        parsed = json.loads(line)
-                        if parsed.get("type") == "result":
-                            cost = parsed.get("total_cost_usd")
-                            cost_usd = cost if cost is not None else parsed.get("cost_usd")
-                            num_turns = parsed.get("num_turns")
-                            # Some SDK versions emit session_id on the result too
-                            agent_session_id = parsed.get("session_id") or agent_session_id
-                        elif parsed.get("type") == "system" and parsed.get("subtype") == "init":
-                            model = parsed.get("model") or model
-                            # Captured at init so follow-up runs in the same Slack
-                            # thread can `resume=<session_id>` to preserve context
-                            agent_session_id = parsed.get("session_id") or agent_session_id
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+                    outcome.consume(line)
                     yield {"data": line}
-            except (ValueError, RuntimeError, SandboxException, AuthenticationException) as e:
-                set_span_error(span, e)
-                record_error(error_type=type(e).__name__)
-                record_request(model=request.model, status="error")
-                logger.error("[%s] Query failed: %s", req_id, e, exc_info=True)
-                duration = time.monotonic() - start
-                run_store.fail(req_id, str(e), duration)
-                yield {
-                    "data": json.dumps({"type": "error", "error": str(e), "request_id": req_id})
-                }
-            else:
-                record_request(model=request.model, status="ok")
-                logger.info("[%s] Query completed", req_id)
-                duration = time.monotonic() - start
-                run_store.complete(
-                    req_id,
-                    cost_usd,
-                    num_turns,
-                    duration,
-                    model,
-                    agent_session_id=agent_session_id,
-                )
+                if not outcome.received_result and not outcome.error:
+                    outcome.error = outcome.terminal_error
+                    yield {
+                        "data": json.dumps(
+                            {"type": "error", "error": outcome.error, "request_id": req_id}
+                        )
+                    }
+            except asyncio.CancelledError:
+                outcome.error = "Client disconnected"
+                raise
+            except Exception as exc:
+                # The E2B command transport may raise a plain Exception even after a result.
+                # A partial response is not proof of successful execution or cleanup.
+                logger.error("[%s] Query interrupted (%s)", req_id, type(exc).__name__)
+                if not outcome.error:
+                    outcome.error = "Agent execution interrupted"
+                    yield {
+                        "data": json.dumps(
+                            {"type": "error", "error": outcome.error, "request_id": req_id}
+                        )
+                    }
             finally:
-                record_request_duration(time.monotonic() - start, model=request.model)
+                outcome.finish(run_store, req_id)
+                if outcome.error:
+                    set_span_error(span, RuntimeError("Agent execution failed"))
+                    record_error(error_type="agent")
+                record_request(model=outcome.model, status="error" if outcome.error else "ok")
+                record_request_duration(time.monotonic() - start, model=outcome.model)
                 cancellation.unregister_run(req_id)
 
     return EventSourceResponse(event_generator(), ping=30)

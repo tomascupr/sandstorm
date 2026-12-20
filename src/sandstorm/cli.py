@@ -140,6 +140,10 @@ def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool)
         raise SystemExit(130) from exc
     except (ValueError, RuntimeError, SandboxException, AuthenticationException) as exc:
         raise click.ClickException(outcome.error or str(exc)) from exc
+    except click.ClickException:
+        raise
+    except Exception as exc:
+        raise click.ClickException(outcome.error or "Agent execution interrupted") from exc
     return outcome
 
 

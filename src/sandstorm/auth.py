@@ -64,13 +64,8 @@ async def verify_api_token(
     is_valid = any(secrets.compare_digest(credentials.credentials, key) for key in _valid_keys)
 
     if not is_valid:
-        token_prefix = credentials.credentials[:8] if len(credentials.credentials) >= 8 else "***"
         client_host = request.client.host if request.client else "unknown"
-        logging.warning(
-            "Invalid token attempt from IP: %s (token prefix: %s...)",
-            client_host,
-            token_prefix,
-        )
+        logging.warning("Invalid token attempt from IP: %s", client_host)
         raise HTTPException(
             status_code=401,
             detail="Invalid authentication credentials",
