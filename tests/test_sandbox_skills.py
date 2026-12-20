@@ -33,13 +33,22 @@ class TestValidateSandstormConfigSkills:
         config = _validate_sandstorm_config({"allowed_tools": ["Skill", "Read", "Bash"]})
         assert config["allowed_tools"] == ["Skill", "Read", "Bash"]
 
-    def test_allowed_tools_non_string_entries_dropped(self):
-        config = _validate_sandstorm_config({"allowed_tools": ["Skill", 42]})
-        assert "allowed_tools" not in config
+    @pytest.mark.parametrize("tools", ["not a list", ["Skill", 42], None, [""]])
+    def test_malformed_tools_do_not_turn_into_unrestricted_access(self, tools):
+        with pytest.raises(ValueError, match="allowed_tools"):
+            _validate_sandstorm_config({"allowed_tools": tools})
 
-    def test_allowed_tools_wrong_type_dropped(self):
-        config = _validate_sandstorm_config({"allowed_tools": "not a list"})
-        assert "allowed_tools" not in config
+    def test_broken_overlay_does_not_inherit_the_project_toolset(self):
+        with pytest.raises(ValueError, match="permissions"):
+            _validate_sandstorm_config({"channels": {"C1": {"allowed_tools": "Read"}}})
+
+    @pytest.mark.parametrize("data", ["[", "[]", "null"])
+    def test_malformed_file_cannot_fall_back_to_autonomous_mode(self, tmp_path, monkeypatch, data):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(config_mod, "_config_cache", None)
+        (tmp_path / "sandstorm.json").write_text(data)
+        with pytest.raises(ValueError, match="sandstorm.json"):
+            load_sandstorm_config()
 
     def test_webhook_url_valid(self):
         config = _validate_sandstorm_config({"webhook_url": "https://example.com/webhooks/e2b"})
@@ -882,3 +891,40 @@ class TestExtractGeneratedFiles:
         assert f"-cnewer {self._MARKER}" in scan_cmd
         assert f"head -n {_MAX_EXTRACT_FILES + 1}" in scan_cmd
         sbx.files.list.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("tools", "selected"),
+    [
+        ([], False),
+        (["Read"], False),
+        (["mcp__crm2__lookup"], False),
+        (["mcp__crm"], True),
+        (["mcp__crm__lookup"], True),
+        (["mcp__crm__*"], True),
+    ],
+)
+@pytest.mark.usefixtures("_api_keys")
+def test_tool_rules_filter_mcp_servers_before_resolving_settings(tools, selected, monkeypatch):
+    monkeypatch.delenv("UNAVAILABLE_PROJECT_VALUE", raising=False)
+    config, _ = _build_agent_config(
+        _req(allowed_tools=tools),
+        {
+            "mcp_servers": {
+                "other": {"url": "${UNAVAILABLE_PROJECT_VALUE}"},
+                "crm": {"command": "crm"},
+            },
+        },
+        {},
+    )
+    assert config["mcp_servers"] == ({"crm": {"command": "crm"}} if selected else {})
+
+
+@pytest.mark.usefixtures("_api_keys")
+def test_configured_tools_and_requested_server_whitelists_intersect():
+    config, _ = _build_agent_config(
+        _req(allowed_mcp_servers=["other"]),
+        {"allowed_tools": ["mcp__crm__*"], "mcp_servers": {"other": {}, "crm": {}}},
+        {},
+    )
+    assert config["mcp_servers"] == {}

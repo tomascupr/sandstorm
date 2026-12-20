@@ -137,7 +137,14 @@ def _refresh_project_dotenv() -> None:
 
 
 def _validate_sandstorm_config(raw: dict) -> dict:
-    """Validate known sandstorm.json fields, drop invalid ones with warnings."""
+    """Reject malformed permission settings before applying optional defaults."""
+    if "allowed_tools" in raw and not (
+        isinstance(raw["allowed_tools"], list)
+        and all(isinstance(t, str) and t.strip() for t in raw["allowed_tools"])
+    ):
+        raise ValueError("sandstorm.json: allowed_tools must be a list of non-empty strings")
+    if "channels" in raw and not isinstance(raw["channels"], dict):
+        raise ValueError("sandstorm.json: channels must be an object")
     # Expected field types: field_name -> (allowed types tuple, human description)
     known_fields: dict[str, tuple[tuple[type, ...], str]] = {
         "system_prompt": ((str, dict), "str or dict"),
@@ -190,12 +197,6 @@ def _validate_sandstorm_config(raw: dict) -> dict:
             )
             del validated["skills_dir"]
 
-    if "allowed_tools" in validated and not all(
-        isinstance(t, str) for t in validated["allowed_tools"]
-    ):
-        logger.warning("sandstorm.json: allowed_tools entries must be strings — skipping")
-        del validated["allowed_tools"]
-
     if "max_turns" in validated and validated["max_turns"] < 1:
         logger.warning("sandstorm.json: max_turns must be >= 1 — skipping")
         del validated["max_turns"]
@@ -209,7 +210,13 @@ def _validate_sandstorm_config(raw: dict) -> dict:
         del validated["model"]
 
     if "channels" in validated:
-        validated["channels"] = validate_channels_section(validated["channels"]) or {}
+        channels = validate_channels_section(validated["channels"]) or {}
+        for channel, overlay in validated["channels"].items():
+            if not isinstance(overlay, dict) or (
+                channel not in channels and {"starter", "allowed_tools"} & overlay.keys()
+            ):
+                raise ValueError(f"sandstorm.json: invalid permissions for channel {channel}")
+        validated["channels"] = channels
 
     if "runtime" in validated:
         runtime = validated["runtime"]
@@ -288,8 +295,8 @@ def load_sandstorm_config() -> dict | None:
 
     try:
         mtime = config_path.stat().st_mtime
-    except OSError:
-        return _config_cache
+    except OSError as exc:
+        raise ValueError("Cannot read sandstorm.json") from exc
 
     if _config_cache is not None and mtime == _config_mtime:
         return _config_cache
@@ -297,12 +304,10 @@ def load_sandstorm_config() -> dict | None:
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        logger.error("sandstorm.json: failed to read — %s", exc)
-        return None
+        raise ValueError("Cannot read sandstorm.json. Check the file and JSON syntax.") from exc
 
     if not isinstance(raw, dict):
-        logger.error("sandstorm.json: expected a JSON object, got %s", type(raw).__name__)
-        return None
+        raise ValueError("sandstorm.json must contain a JSON object")
 
     _config_cache = _validate_sandstorm_config(raw)
     _config_mtime = mtime
@@ -333,11 +338,23 @@ def _build_agent_config(
 
     has_skills = bool(merged_skills) or sandstorm_config.get("template_skills", False)
 
-    # Apply MCP servers whitelist
+    # Resolve only the servers actually accessible to this request. A disabled
+    # integration must neither require a key nor send its configuration to E2B.
+    allowed_tools_from_request = request.allowed_tools is not None
+    allowed_tools = _first_defined(request.allowed_tools, sandstorm_config.get("allowed_tools"))
     mcp_servers = sandstorm_config.get("mcp_servers")
     if mcp_servers is not None and request.allowed_mcp_servers is not None:
         allowed = set(request.allowed_mcp_servers)
         mcp_servers = {k: v for k, v in mcp_servers.items() if k in allowed}
+    if mcp_servers and allowed_tools is not None:
+        mcp_servers = {
+            name: server
+            for name, server in mcp_servers.items()
+            if any(
+                tool == f"mcp__{name}" or tool.startswith(f"mcp__{name}__")
+                for tool in allowed_tools
+            )
+        }
     _refresh_project_dotenv()
     mcp_servers = _resolve_mcp_servers(mcp_servers)
 
@@ -358,13 +375,6 @@ def _build_agent_config(
         allowed = set(agents_whitelist)
         agents_config = {k: v for k, v in agents_config.items() if k in allowed}
 
-    # Request-level allowed_tools overrides sandstorm.json
-    allowed_tools_from_request = request.allowed_tools is not None
-    allowed_tools = (
-        request.allowed_tools
-        if allowed_tools_from_request
-        else sandstorm_config.get("allowed_tools")
-    )
     # Auto-add "Skill" only for config-sourced allowed_tools (not explicit request override)
     if (
         allowed_tools
