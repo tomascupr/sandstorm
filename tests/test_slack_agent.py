@@ -191,6 +191,25 @@ def test_slack_keeps_project_skills_unless_channel_restricts_tools(
     assert config["allowed_tools"] == ["Read", "Write"]
 
 
+def test_long_thread_preserves_the_opener_and_complete_recent_replies(workspace):
+    parent = message("Atlas launches Friday.", ts="90.001")
+    event = message("Draft an update", ts="150.001", thread_ts=parent["ts"])
+    replies = [message(f"Update {i} " + "x" * 1200, ts=f"{100 + i}.001") for i in range(44)]
+    workspace.responses["conversations.replies"] = {"messages": [parent, *replies, event]}
+    workspace.send(event)
+    prompt = workspace.runs[0][0].prompt
+    history = prompt.split("reference only):\n")[1].split("\n\nContext limits:")[0]
+    assert len(history) <= 32_000
+    assert history.startswith("[U1] Atlas launches Friday.\n")
+    assert history.endswith(replies[-1]["text"])
+    assert "Update 1 " not in history and prompt.count("Draft an update") == 1
+    assert all(line.startswith("[U1] Update ") for line in history.splitlines()[1:])
+    assert prompt.count("selection of replies") == 1
+    assert "selection of replies" in str(workspace.calls) and "39 replies" not in str(
+        workspace.calls
+    )
+
+
 def test_channel_preserves_teammates_and_current_prompt_once(workspace):
     w = workspace
     event = message("<@UBOT> draft for <@U2>", channel="C1", thread_ts="90.001")
