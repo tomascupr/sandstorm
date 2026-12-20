@@ -5,68 +5,125 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.14.0"
+  # Official uv-x86_64-unknown-linux-gnu.tar.gz release checksum.
+  UV_CHECKSUM: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+
 jobs:
-  lint:
-    name: Lint & Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv tool install ruff
-      - run: ruff check src/ tests/
-      - run: ruff format --check src/ tests/
-
-  typecheck:
-    name: Type Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev
-      - run: uv run pyright src/sandstorm/
-
   test:
-    name: Test
+    name: Python ${{ matrix.python }} with all extras
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev
-      - run: uv run pytest tests/
-
-  client:
-    name: Client Extra
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --extra client
-      - run: uv run pytest tests/test_client.py
-
-  slack:
-    name: Slack Extra
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --extra slack
-      - run: uv run pytest tests/test_slack.py tests/test_slack_routes.py
-
-  telemetry:
-    name: Telemetry Extra
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --extra telemetry
-      - run: uv run pytest tests/test_telemetry.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_CHECKSUM }}
+          python-version: ${{ matrix.python }}
+          cache-suffix: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: uv sync --locked --all-extras
+      - name: Lint, format and type check
+        if: matrix.python == '3.14'
+        run: |
+          uv run --no-sync ruff check src/ tests/ build_template.py
+          uv run --no-sync ruff format --check src/ tests/ build_template.py
+          uv run --no-sync pyright src/sandstorm/
+      - run: uv run --no-sync pytest -ra tests/
 
   build:
-    name: Build Verification
+    name: Core tests and installed wheel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
-      - run: uv build
-      - run: uv run python -c "from sandstorm.main import app"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_CHECKSUM }}
+          python-version: "3.11"
+          cache-suffix: core
+      - run: uv run --locked --extra dev pytest -ra tests/
+      - run: uv build --no-sources
+      - name: Install the built wheel with only locked runtime dependencies
+        run: |
+          uv sync --locked --no-dev --no-install-project
+          uv pip install --python .venv/bin/python --no-deps dist/*.whl
+          uv pip check --python .venv/bin/python
+          .venv/bin/ds --help
+          .venv/bin/python -I - <<'PY'
+          from importlib.resources import files
+          from importlib.util import find_spec
+          from sandstorm.main import app
+
+          assert app.routes
+          assert find_spec("slack_bolt") is None
+          assert find_spec("httpx_sse") is None
+          assert find_spec("ag_ui") is None
+          package = files("sandstorm")
+          for path in ("runner.mjs", "slack-manifest.yaml", "starters/general-assistant/sandstorm.json"):
+              assert package.joinpath(path).is_file(), path
+          PY
+
+  typescript:
+    name: TypeScript client
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: clients/typescript/package.json
+          cache: true
+          cache_dependency_path: clients/typescript/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+
+  docker:
+    name: Container startup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag sandstorm:ci .
+      - name: Check health, non-root storage and Slack setup offline
+        run: |
+          docker run --detach --network none --name sandstorm-ci \
+            --health-interval 1s --health-start-period 1s sandstorm:ci
+          trap 'docker logs sandstorm-ci; docker rm -f sandstorm-ci' EXIT
+          docker exec sandstorm-ci sh -ec '
+            test "$(id -u)" -ne 0
+            test ! -e .env
+            test ! -e sandstorm.json
+            touch .sandstorm/write-test
+            python -c "import ag_ui, anthropic, slack_bolt, sqlite3, opentelemetry.instrumentation.logging"
+            ds slack manifest >/dev/null
+          '
+          for _ in {1..30}; do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' sandstorm-ci)" = healthy ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
