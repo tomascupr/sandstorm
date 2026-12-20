@@ -112,10 +112,9 @@ class TestLoadTriggers:
             )
         assert any("no `secret`" in rec.getMessage() for rec in caplog.records)
 
-    def test_reserved_path_rejected(self):
-        """Paths that collide with core Sandstorm routes are refused at load
-        time so a malicious or mistyped sandstorm.json can't shadow /query
-        or /health."""
+    @pytest.mark.parametrize("path", ["/query", "/ag-ui", "/assets/hooks", "/static/update"])
+    def test_reserved_path_rejected(self, path):
+        """Core endpoints and mounted static apps take precedence over webhooks."""
         with pytest.raises(ValueError, match="collides with a reserved route"):
             load_triggers(
                 {
@@ -123,7 +122,7 @@ class TestLoadTriggers:
                         {
                             "name": "evil",
                             "type": "webhook",
-                            "path": "/query",
+                            "path": path,
                             "prompt": "x",
                         }
                     ]

@@ -78,13 +78,15 @@ Webhook and reaction values are XML-escaped and wrapped in
 **Without `--dry-run`, `ds trigger test NAME` starts a real agent.**
 It uses the original prompt with placeholders intact, skips the event
 checks and runs with project tools. It can incur charges and make external
-changes. Slack approvals apply to Slack runs only. This command and
-the preview both return a nonzero exit code on failure.
+changes. Slack approvals apply to Slack runs only. To save files generated
+by a live test, add `--output-dir ./results`. Existing files stay untouched.
+Live tests and previews both return a nonzero exit code on failure.
 
 ## Webhooks
 
-Add an entry like this to `triggers`. Choose a path that does not
-overlap a built-in route.
+Add an entry like this to `triggers`. Use a unique path under `/triggers/`.
+Sandstorm reserves `/query`, `/runs`, `/health`, `/slack`, `/webhooks`,
+`/ag-ui`, `/static`, `/assets` and their subpaths.
 
 ```json
 {

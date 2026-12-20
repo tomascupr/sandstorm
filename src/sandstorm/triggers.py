@@ -21,7 +21,16 @@ _SLUG_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 # Paths must be `/segment[/segment...]`, no `..`, no collision with core
 # Sandstorm routes. Explicit segments-only grammar.
 _PATH_PATTERN = re.compile(r"^/[A-Za-z0-9_\-]+(?:/[A-Za-z0-9_\-]+)*$")
-_RESERVED_PATH_PREFIXES = ("/query", "/runs", "/health", "/slack", "/webhooks", "/ag-ui")
+_RESERVED_PATH_PREFIXES = (
+    "/query",
+    "/runs",
+    "/health",
+    "/slack",
+    "/webhooks",
+    "/ag-ui",
+    "/static",
+    "/assets",
+)
 _SECRET_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _CREDENTIAL_HEADER = re.compile(
     r"(?:^|[-_])(?:auth(?:orization|entication)?|cookie|secret|token|key|api[-_]?key|"
