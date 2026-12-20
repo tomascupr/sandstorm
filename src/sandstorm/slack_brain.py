@@ -214,6 +214,11 @@ class SlackBrain:
             if source and current.get((team, fact.channel_id, fact.message_ts)) == fact
         ]
 
+    def _allow_live_hit(self, fact: Fact | None) -> bool:
+        # Even with learning off, never let a raw search hit undo a correction.
+        # Forgotten sources are absent from source_states and are excluded by callers.
+        return fact is None or (not self.enabled and not fact.corrected_by)
+
     async def combine(
         self, client, team: str, event: dict, query: str, live: list[Evidence]
     ) -> list[Evidence]:
@@ -229,10 +234,10 @@ class SlackBrain:
             if key not in states:
                 continue
             fact = states[key]
-            if self.enabled and fact:
-                known[fact.id] = fact
-            elif not fact or not fact.corrected_by:
+            if self._allow_live_hit(fact):
                 other.append(source)
+            elif self.enabled and fact:
+                known[fact.id] = fact
         if not self.enabled:
             return other
         dm = channel.startswith("D")
@@ -479,8 +484,8 @@ class SlackBrain:
                 if not fact or fact.id != source.fact_id:
                     return False
                 known.append(fact)
-            elif fact:
-                # This live search hit has since been classified or corrected.
+            elif not self._allow_live_hit(fact):
+                # Apply the same rule as combine() if a classification landed mid-run.
                 return False
         if not known:
             return True

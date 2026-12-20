@@ -226,6 +226,26 @@ def test_lifecycle_recall_correction_revocation_and_restart(w):
     assert "transient_context" not in w.runs[-1][2]
 
 
+@pytest.mark.parametrize("change", ["unchanged", "correct", "forget"])
+def test_disabling_learning_keeps_live_search_and_honors_previous_edits(w, monkeypatch, change):
+    w.send(evidence())
+    [fact] = BrainStore().search("T1", "Atlas")
+    if change == "correct":
+        assert "Updated" in command(w, f"correct {fact.id} Atlas launches Monday")["text"]
+    if change == "forget":
+        assert "Forgot" in command(w, f"forget {fact.id}")["text"]
+
+    monkeypatch.setenv("SANDSTORM_SLACK_BRAIN", "0")
+    w.app = slack.create_slack_app(process_before_response=True)
+    w.responses["assistant.search.context"] = {"results": {"messages": [hit()]}}
+    w.send(message("Search Slack: Atlas", action_token="live"), event_id="Ev2")
+    if change == "unchanged":
+        assert hit()["permalink"] in str(w.api("chat.stopStream"))
+        assert w.store.list()[0]["status"] == "completed"
+    else:
+        assert not w.runs and "no matching" in str(w.api("chat.postEphemeral"))
+
+
 def test_edit_delete_and_out_of_order_retry(w):
     source = evidence()
     w.send(source)
