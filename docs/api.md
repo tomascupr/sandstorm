@@ -96,7 +96,8 @@ server, use HTTPS. With API auth enabled, enter a server key to unlock the
 latest 200 runs. The page keeps the key in memory. **Lock** clears the screen
 and key. Anyone with the key can see runs across users and invoke the API.
 
-Select an outcome or source, then search by prompt, ID or model. The total
+Select an outcome or source, then search by the first 100 characters of a
+prompt, ID or model name. The total
 includes only the reported model costs for visible rows. Open a request to
 inspect an error, copy its ID or stop an active run. Stopping asks the worker
 to cancel. It cannot undo completed actions. Auto-refresh pauses while you

@@ -248,13 +248,13 @@ byId("unlock").onsubmit = event => {
   key = byId("key").value.trim();
   byId("key").value = "";
   byId("key").type = "password";
-  byId("show").setAttribute("aria-pressed", "false");
+  byId("show").textContent = "Show key";
   refresh();
 };
 byId("show").onclick = () => {
   const show = byId("key").type === "password";
   byId("key").type = show ? "text" : "password";
-  byId("show").setAttribute("aria-pressed", String(show));
+  byId("show").textContent = show ? "Hide key" : "Show key";
 };
 byId("lock").onclick = () => lock();
 byId("search").oninput = byId("origin").onchange = render;

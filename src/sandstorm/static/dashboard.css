@@ -51,7 +51,7 @@ header a { color: #47495b; }
 h1 { font-size: clamp(2rem, 4vw, 2.65rem); line-height: 1.15; font-weight: 635; letter-spacing: -.05em; }
 h2 { font-size: 1.35rem; letter-spacing: -.025em; font-weight: 620; }
 .sync { gap: .45rem; }
-#updated, #count, footer { font-size: .82rem; color: var(--quiet); }
+#updated, #count, footer, .caption { font-size: .82rem; color: var(--quiet); }
 #updated { margin-inline-end: .5rem; }
 #refresh { padding-inline: .8rem; }
 #refresh:disabled svg { opacity: .4; }
@@ -180,7 +180,8 @@ dialog::backdrop { background: #12142866; }
 body:has(dialog[open]) { overflow: hidden; }
 dialog .bar { justify-content: space-between; }
 dialog p, dd { overflow-wrap: anywhere; }
-#prompt { margin-block: 1.4rem; white-space: pre-wrap; font-size: 1.08rem; }
+.caption { margin-top: 1rem; }
+#prompt { margin-block: .32rem 1.25rem; white-space: pre-wrap; font-size: 1.08rem; }
 dl { display: grid; grid-template-columns: 35% minmax(0, 1fr); font-size: .93rem; }
 dt, dd { border-top: 1px solid var(--rule); padding-block: .54rem; }
 dt { color: var(--quiet); }

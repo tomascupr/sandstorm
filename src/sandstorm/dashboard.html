@@ -39,7 +39,7 @@
       <label for="key">Sandstorm API key</label>
       <div class="password">
         <input type="password" id="key" autocomplete="current-password" required>
-        <button type="button" id="show" aria-pressed="false">Show key</button>
+        <button type="button" id="show">Show key</button>
       </div>
       <button class="primary">Unlock</button>
     </form>
@@ -53,8 +53,8 @@
         <div class="cost">Reported cost<strong id="cost">—</strong></div>
       </section>
       <div class="tools" id="tools">
-        <label class="sr" for="search">Search by prompt, ID or model</label>
-        <input type="search" id="search" placeholder="Search by prompt, ID or model" autocomplete="off">
+        <label class="sr" for="search">Search request previews, IDs or models</label>
+        <input type="search" id="search" placeholder="Search previews, IDs or models" autocomplete="off">
         <label class="sr" for="origin">Source</label>
         <select id="origin">
           <option value="all">All sources</option>
@@ -91,7 +91,7 @@
         <h2>No matching runs</h2>
         <button id="reset">Clear filters</button>
       </div>
-      <footer>Latest 200 runs on this server. Times are local. Costs include reported model charges only.</footer>
+      <footer>Latest 200 runs. Previews show the first 100 characters. Times are local. Costs include reported model charges only.</footer>
     </div>
     <button id="retry" hidden>Try again</button>
   </main>
@@ -113,6 +113,7 @@
       <h2 id="detail-title">Run details</h2>
       <button id="close" autofocus>Close</button>
     </div>
+    <p class="caption">Request preview</p>
     <p id="prompt"></p>
     <p id="error" hidden></p>
     <dl id="fields"></dl>
