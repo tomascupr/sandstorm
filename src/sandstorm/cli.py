@@ -4,7 +4,6 @@ import asyncio
 import json
 import shlex
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -345,74 +344,78 @@ def init(starter_name: str | None, directory: Path | None, show_list: bool, forc
 @cli.command()
 @click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
 def upgrade(yes: bool) -> None:
-    """Check PyPI for a newer duvo-sandstorm and upgrade in place.
+    """Check PyPI and upgrade the installed CLI in its Python environment.
 
-    Prints the CHANGELOG diff between the current and latest version so you
-    can see what's coming before confirming. Prompts separately before
-    rebuilding the E2B template (which costs credits).
+    For a source checkout, update the checkout and run uv sync --locked
+    with your chosen extras. This command never rebuilds an E2B template.
     """
     import importlib.metadata
+    import shutil
     import subprocess
 
-    try:
-        current = importlib.metadata.version("duvo-sandstorm")
-    except importlib.metadata.PackageNotFoundError:
-        click.echo("Error: duvo-sandstorm is not installed from a distribution.", err=True)
-        raise SystemExit(1) from None
+    def installed_version() -> str:
+        try:
+            return importlib.metadata.version("duvo-sandstorm")
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise click.ClickException(
+                "duvo-sandstorm is not installed from a distribution."
+            ) from exc
 
+    current = installed_version()
     try:
-        req = urllib.request.Request(
-            "https://pypi.org/pypi/duvo-sandstorm/json",
-            headers={"Accept": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, json.JSONDecodeError) as exc:
-        click.echo(f"Error: could not query PyPI ({exc}).", err=True)
-        raise SystemExit(1) from exc
-
-    latest = data.get("info", {}).get("version", "")
-    if not latest:
-        click.echo("Error: PyPI response missing version info.", err=True)
-        raise SystemExit(1)
+        with urllib.request.urlopen(
+            "https://pypi.org/pypi/duvo-sandstorm/json", timeout=10
+        ) as resp:
+            data = json.load(resp)
+        latest = data["info"]["version"]
+        if not isinstance(latest, str) or not latest:
+            raise ValueError
+    except OSError as exc:
+        raise click.ClickException(f"Could not query PyPI ({exc}).") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise click.ClickException("PyPI response missing version info.") from exc
 
     click.echo(f"Installed: {current}")
     click.echo(f"Latest:    {latest}")
-
     if current == latest:
         click.echo("Already up to date.")
         return
 
-    # Fetch the release notes ("description" field is the long description /
-    # README, not changelog — use "releases" metadata instead if available)
     release_info = data.get("releases", {}).get(latest, [])
     if release_info:
-        upload_time = release_info[0].get("upload_time_iso_8601", "?")
-        click.echo(f"Released:  {upload_time}")
+        click.echo(f"Released:  {release_info[0].get('upload_time_iso_8601', '?')}")
 
-    click.echo()
-    if not yes and not click.confirm(f"Upgrade to {latest}?", default=True):
+    click.echo(f"Python:    {sys.executable}")
+    if not yes and not click.confirm(
+        "Upgrade this environment to a compatible release?", default=True
+    ):
         click.echo("Cancelled.")
         return
 
-    # Use uv pip when invoked in a uv project; fall back to pip
-    has_uv = subprocess.run(["which", "uv"], capture_output=True, check=False).returncode == 0
-    cmd = (
-        ["uv", "pip", "install", "-U", "duvo-sandstorm"]
-        if has_uv
-        else [sys.executable, "-m", "pip", "install", "-U", "duvo-sandstorm"]
+    # A different virtual environment may be active when ds is on PATH.
+    uv = shutil.which("uv")
+    installer = (
+        [uv, "pip", "install", "--python", sys.executable]
+        if uv
+        else [sys.executable, "-m", "pip", "install"]
     )
-    click.echo(f"\nRunning: {' '.join(cmd)}")
-    result = subprocess.run(cmd, check=False)
-    if result.returncode != 0:
+    cmd = [*installer, "--upgrade", f"duvo-sandstorm>={current}"]
+    click.echo(f"Running: {shlex.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, check=False)
+    except OSError as exc:
+        raise click.ClickException(f"Could not start the installer ({exc}).") from exc
+    if result.returncode:
         click.echo(f"Error: upgrade failed (exit {result.returncode}).", err=True)
         raise SystemExit(result.returncode)
 
-    click.echo(f"\nUpgraded duvo-sandstorm {current} -> {latest}")
-    click.echo(
-        "\nIf the Agent SDK pin changed in this release, rebuild the E2B template"
-        " (~60s and E2B credits):\n  uv run python build_template.py"
-    )
+    importlib.invalidate_caches()
+    installed = installed_version()
+    if installed == current:
+        click.echo(f"No upgrade installed. Still running duvo-sandstorm {current}.")
+    else:
+        click.echo(f"Upgraded duvo-sandstorm {current} -> {installed}")
+        click.echo("Run ds doctor to check your setup.")
 
 
 @cli.command()

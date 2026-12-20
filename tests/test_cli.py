@@ -977,66 +977,70 @@ class TestCli:
 
 
 class TestUpgrade:
-    def test_upgrade_already_at_latest(self, monkeypatch):
-        import importlib.metadata
-
-        from sandstorm.cli import cli
-
-        _disable_dotenv(monkeypatch)
-        monkeypatch.setattr(importlib.metadata, "version", lambda _: "1.2.3")
-
+    @pytest.fixture
+    def installer(self, monkeypatch):
         import io
-        import json as _json
-        from unittest.mock import patch
+        from unittest.mock import Mock
 
-        class _FakeResp(io.BytesIO):
-            def __enter__(self):
-                return self
+        response = {
+            "info": {"version": "1.2.3"},
+            "releases": {"1.2.3": [{"upload_time_iso_8601": "2026-04-17T00:00:00Z"}]},
+        }
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *a, **k: io.BytesIO(json.dumps(response).encode())
+        )
+        install = Mock()
+        install.return_value.returncode = 0
+        monkeypatch.setattr("subprocess.run", install)
+        return install
 
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return _json.dumps({"info": {"version": "1.2.3"}, "releases": {}}).encode()
-
-        with patch("urllib.request.urlopen", return_value=_FakeResp()):
-            result = CliRunner().invoke(cli, ["upgrade"])
+    def test_upgrade_already_at_latest(self, monkeypatch, installer):
+        monkeypatch.setattr("importlib.metadata.version", lambda _: "1.2.3")
+        result = CliRunner().invoke(cli, ["upgrade"])
         assert result.exit_code == 0
         assert "Already up to date" in result.output
+        installer.assert_not_called()
 
-    def test_upgrade_prompts_before_install(self, monkeypatch):
-        import importlib.metadata
-
-        from sandstorm.cli import cli
-
-        _disable_dotenv(monkeypatch)
-        monkeypatch.setattr(importlib.metadata, "version", lambda _: "0.8.1")
-
-        import io
-        import json as _json
-        from unittest.mock import patch
-
-        class _FakeResp(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return _json.dumps(
-                    {
-                        "info": {"version": "0.9.0"},
-                        "releases": {"0.9.0": [{"upload_time_iso_8601": "2026-04-17T00:00:00Z"}]},
-                    }
-                ).encode()
-
-        with patch("urllib.request.urlopen", return_value=_FakeResp()):
-            # Answer "n" to the upgrade prompt — no install runs
-            result = CliRunner().invoke(cli, ["upgrade"], input="n\n")
+    def test_upgrade_prompts_before_install(self, monkeypatch, installer):
+        monkeypatch.setattr("importlib.metadata.version", lambda _: "0.8.1")
+        result = CliRunner().invoke(cli, ["upgrade"], input="n\n")
         assert result.exit_code == 0
-        assert "0.9.0" in result.output
+        assert "1.2.3" in result.output and "2026-04-17" in result.output
         assert "Cancelled" in result.output
+        installer.assert_not_called()
+
+    @pytest.mark.parametrize("uv", ["/opt/bin/uv", None])
+    @pytest.mark.parametrize("installed", ["1.0.0", "1.2.0"])
+    def test_upgrade_uses_current_interpreter_and_reports_actual_version(
+        self, monkeypatch, installer, uv, installed
+    ):
+        import sys
+
+        versions = iter(["1.0.0", installed])
+        monkeypatch.setattr("importlib.metadata.version", lambda _: next(versions))
+        monkeypatch.setattr("shutil.which", lambda _: uv)
+        result = CliRunner().invoke(cli, ["upgrade", "-y"])
+        assert result.exit_code == 0, result.output
+        expected = (
+            [uv, "pip", "install", "--python", sys.executable]
+            if uv
+            else [sys.executable, "-m", "pip", "install"]
+        )
+        installer.assert_called_once_with(
+            [*expected, "--upgrade", "duvo-sandstorm>=1.0.0"], check=False
+        )
+        assert "-> 1.2.3" not in result.output
+        if installed == "1.0.0":
+            assert "No upgrade installed" in result.output
+        else:
+            assert f"-> {installed}" in result.output and "ds doctor" in result.output
+
+    def test_upgrade_preserves_installer_failure(self, monkeypatch, installer):
+        monkeypatch.setattr("importlib.metadata.version", lambda _: "1.0.0")
+        installer.return_value.returncode = 3
+        result = CliRunner().invoke(cli, ["upgrade", "--yes"])
+        assert result.exit_code == 3 and "failed" in result.stderr
+        assert "Upgraded" not in result.output
 
 
 class TestReplay:
