@@ -16,9 +16,11 @@ from weakref import WeakValueDictionary
 from . import cancellation, store, telemetry
 from .models import QueryRequest
 from .outcome import RunOutcome
+from .personal_apps import AppError, PersonalSession
 from .sandbox import run_agent_in_sandbox
-from .slack_access import tenant_id
+from .slack_access import full_member, tenant_id
 from .slack_approvals import SlackApprovals
+from .slack_apps import PersonalLookup, deliver_personal, open_personal
 from .slack_brain import SlackBrain
 from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
@@ -53,6 +55,7 @@ _FAILURES = {
     "Agent execution failed": "I couldn't finish this task.",
     "Worker stopped": "Sandstorm stopped while processing this task.",
     "delivery_failed": "I couldn't deliver the scheduled result. Check files:write for uploads.",
+    "Personal app lookup failed": "I couldn’t verify the result. Check /my-apps and try again.",
     "cancelled by user": "Stopped this run.",
     "source_changed": "I couldn't verify the sources again. Ask again for the latest information.",
 }
@@ -60,7 +63,7 @@ _FAILURES = {
 
 def _failure_notice(run_id: str, error: str, *, read_only: bool) -> str:
     reason = _FAILURES[error]
-    if error in {"source_changed", "cancelled by user"}:
+    if error in {"source_changed", "cancelled by user", "Personal app lookup failed"}:
         return reason
     advice = (
         "Try asking a shorter question."
@@ -83,6 +86,7 @@ class _Turn:
     shared: bool
     reaction: str | None
     routine: bool
+    personal: str | None
 
     @property
     def channel(self) -> str:
@@ -99,12 +103,11 @@ class _Task:
     binary_files: dict[str, bytes]
     notices: list[str]
     sources: list[Evidence]
+    session: PersonalSession | None = None
 
 
 def _resume(turn: _Turn, task: _Task) -> str | None:
     """Resolve both IDs under the thread lock, after checking the current audience."""
-    if task.sources or turn.routine:
-        return None
     prior = store.run_store.find_thread_session(turn.tenant, turn.channel, turn.thread_ts)
     if (
         not prior
@@ -123,12 +126,14 @@ def _record_start(turn: _Turn, task: _Task, run_id: str) -> None:
     request = task.request
     # Keep the requester's prompt, excluding thread history and attachment bodies.
     recorded = f"[reaction: {turn.reaction}]" if turn.reaction else turn.prompt
-    if sensitive(recorded):
+    if turn.personal:
+        recorded = "[personal app lookup]"
+    elif sensitive(recorded):
         recorded = "[sensitive Slack request]"
     store.run_store.create(
         id=run_id,
         prompt=recorded,
-        raw_prompt="" if recorded.startswith(("[reaction: ", "[sensitive Slack")) else None,
+        raw_prompt="" if recorded != turn.prompt or turn.personal else None,
         model=request.model,
         files_count=len(request.files or {}) + len(task.binary_files),
         team_id=request.team_id,
@@ -177,8 +182,11 @@ class SlackAgent:
     async def _prepare(self, client, turn: _Turn) -> _Task | None:
         """A private reply ends the turn here, before creating a sandbox or run record."""
         event, prompt = turn.event, turn.prompt
+        session = None
+        if turn.personal:
+            session = await open_personal(client, turn.workspace, turn.user, turn.personal)
         _, explicit = search_intent(prompt, files=bool(event.get("files")))
-        interactive = not (turn.reaction or turn.routine)
+        interactive = not (turn.reaction or turn.routine or session)
         decision = decision_request(prompt) if interactive else None
         notices: list[str] = []
         request, binary = await prepare_request(
@@ -189,10 +197,11 @@ class SlackAgent:
             user_id=turn.user,
             bot_user_id=turn.bot,
             # A selected decision has its own verified context.
-            thread_ts=event["ts"] if decision else turn.thread_ts,
+            thread_ts=event["ts"] if decision or session else turn.thread_ts,
             model_override=self.models.get((turn.tenant, turn.channel, turn.user)),
             warnings=notices,
-            read_files=not turn.routine and not decision and (not explicit or bool(turn.reaction)),
+            read_files=not (turn.routine or decision or session)
+            and (not explicit or bool(turn.reaction)),
             tool_limit=routine_tools() if turn.routine else None,
         )
         sources = []
@@ -202,51 +211,56 @@ class SlackAgent:
             )
             if sources is None:
                 return None
-        if turn.routine:
+        if turn.routine or sources or session:
             request._memories = ()
-        elif sources:
-            request._memories = ()
-            request.allowed_tools = []
         else:
             request._memories = await select_memories(
                 client, request, turn.workspace, shared=turn.shared
             )
-        return _Task(request, binary, notices, sources)
+        if sources or session:
+            request.allowed_tools = []
+        if session:
+            request.prompt = prompt
+            request._channel_instructions = ""
+        return _Task(request, binary, notices, sources, session)
 
     async def _controls(self, client, turn: _Turn, task: _Task, run_id: str) -> dict:
         if task.sources:
             return {"transient_context": await references(client, task.sources)}
+        approve = partial(
+            self.approvals.request,
+            client=client,
+            workspace=turn.workspace,
+            channel=turn.channel,
+            thread_ts=turn.thread_ts,
+            user=turn.user,
+            run_id=run_id,
+        )
+        if task.session:
+            return {"personal_tools": PersonalLookup(task.session, self.approvals.rules, approve)}
         if not self.approvals.rules:
             return {}
-        return {
-            "approval_tools": self.approvals.rules,
-            "approve_tool": partial(
-                self.approvals.request,
-                client=client,
-                workspace=turn.workspace,
-                channel=turn.channel,
-                thread_ts=turn.thread_ts,
-                user=turn.user,
-                run_id=run_id,
-            ),
-        }
+        return {"approval_tools": self.approvals.rules, "approve_tool": approve}
 
-    async def _verified(
-        self, client, turn: _Turn, sources: list[Evidence], cancelled: asyncio.Event
-    ) -> bool:
+    async def _verified(self, client, turn: _Turn, task: _Task, cancelled: asyncio.Event) -> bool:
         """Check again immediately before posting, including after sandbox cleanup."""
+
+        async def visible() -> bool:
+            if task.session:
+                member = await full_member(client, turn.workspace, turn.user)
+                return bool(member) and await task.session.is_active()
+            return await self.brain.still_visible(
+                client,
+                turn.workspace,
+                turn.user,
+                task.sources,
+                event=turn.event,
+                prompt=turn.prompt,
+            )
+
         try:
             async with asyncio.timeout(12):
-                check = asyncio.create_task(
-                    self.brain.still_visible(
-                        client,
-                        turn.workspace,
-                        turn.user,
-                        sources,
-                        event=turn.event,
-                        prompt=turn.prompt,
-                    )
-                )
+                check = asyncio.create_task(visible())
                 return await cancellation.wait_unless_cancelled(check, cancelled) is True
         except Exception as exc:
             logger.warning("Slack sources could not be verified (%s)", type(exc).__name__)
@@ -258,7 +272,8 @@ class SlackAgent:
         """Drain all agent events, including files and cleanup after the SDK result."""
         run_id = active.run_id
         request, sources, notices = task.request, task.sources, task.notices
-        sandbox_id = _resume(turn, task)
+        reusable = not (sources or turn.routine or task.session)
+        sandbox_id = _resume(turn, task) if reusable else None
         output = SlackStream(
             client,
             channel=turn.channel,
@@ -277,7 +292,7 @@ class SlackAgent:
             async for line in run_agent_in_sandbox(
                 request,
                 run_id,
-                keep_alive=not (sources or turn.routine),
+                keep_alive=reusable,
                 sandbox_id=sandbox_id,
                 sandbox_id_out=sandbox_ids,
                 binary_files=task.binary_files or None,
@@ -286,7 +301,7 @@ class SlackAgent:
                 event = outcome.consume(line)
                 if cancelled.is_set() or outcome.error:
                     continue
-                if sources:
+                if sources or task.session:
                     # A result can be followed by a transport or cleanup failure.
                     if event.get("type") == "result":
                         pending = event
@@ -313,10 +328,18 @@ class SlackAgent:
             if turn.routine and not (outcome.terminal_error or output.has_text or uploaded):
                 outcome.error = "delivery_failed"
             if pending and not outcome.terminal_error and not cancelled.is_set():
-                if await self._verified(client, turn, sources, cancelled):
-                    await output.consume(pending)
-                else:
+                if not await self._verified(client, turn, task, cancelled):
                     outcome.error = "source_changed"
+                elif turn.personal:
+                    answer = pending.get("result")
+                    if isinstance(answer, str) and answer.strip():
+                        await deliver_personal(
+                            client, turn.channel, turn.thread_ts, turn.personal, answer
+                        )
+                    else:
+                        outcome.error = "Personal app lookup failed"
+                else:
+                    await output.consume(pending)
         except asyncio.CancelledError:
             outcome.error = "Worker stopped"
             raise
@@ -325,6 +348,10 @@ class SlackAgent:
             logger.error("[%s] Slack agent execution failed (%s)", run_id, type(exc).__name__)
             outcome.error = "Agent execution failed"
         finally:
+            if task.session:
+                outcome.agent_session_id = None
+                if outcome.terminal_error:
+                    outcome.error = "Personal app lookup failed"
             if cancelled.is_set():
                 outcome.error = "cancelled by user"
             elif outcome.error and outcome.error not in _FAILURES:
@@ -333,11 +360,11 @@ class SlackAgent:
             duration = outcome.finish(
                 store.run_store,
                 run_id,
-                sandbox_id=sandbox_ids[0]
-                if sandbox_ids and not (sources or turn.routine)
-                else None,
+                sandbox_id=sandbox_ids[0] if sandbox_ids and reusable else None,
             )
 
+        if task.session and not outcome.error:
+            return outcome
         blocks = None
         if outcome.error:
             notices = [_failure_notice(run_id, outcome.error, read_only=bool(sources))]
@@ -364,10 +391,20 @@ class SlackAgent:
         trigger_ts: str | None = None,
         reaction: str | None = None,
         routine: bool = False,
+        personal: str | None = None,
     ) -> bool:
         tenant = tenant_id(context)
         workspace = context.get("team_id")
         if not tenant or not workspace or not user_id or not event.get("ts"):
+            return False
+        if personal and (
+            shared
+            or routine
+            or reaction
+            or not event["channel"].startswith("D")
+            or event.get("channel_type") != "im"
+            or event.get("user") != user_id
+        ):
             return False
         turn = _Turn(
             event=event,
@@ -379,6 +416,7 @@ class SlackAgent:
             shared=shared,
             reaction=reaction,
             routine=routine,
+            personal=personal,
         )
         channel, thread_ts = turn.channel, turn.thread_ts
         key = (workspace, channel, thread_ts)
@@ -401,7 +439,9 @@ class SlackAgent:
                         **session,
                         status="processing",
                         initiator_user_id=user_id,
-                        title=f"Reaction · {reaction}" if reaction else _session_title(prompt),
+                        title="Private app lookup"
+                        if personal
+                        else (f"Reaction · {reaction}" if reaction else _session_title(prompt)),
                     )
                 except Exception:
                     # Older installs can still signal work with a reaction.
@@ -421,6 +461,12 @@ class SlackAgent:
                     if result.error:
                         telemetry.set_span_error(span, RuntimeError("Slack agent run failed"))
                     return not result.error
+            except AppError as exc:
+                if not cancelled.is_set():
+                    await client.chat_postMessage(
+                        **thread, text=f"{exc} Use /my-apps to review connections."
+                    )
+                return False
             except Exception as exc:
                 logger.error(
                     "[%s] Could not process Slack request (%s)", run_id, type(exc).__name__

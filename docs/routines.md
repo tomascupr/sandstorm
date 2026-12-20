@@ -17,7 +17,9 @@ Use **Home → My routines**, `/routine` or DM **My routines**. You can pause, r
 
 ## What to include
 
-Write the time first in English. Use `in 2 hours`, `tomorrow at 14:30`, `YYYY-MM-DD at 09:00`, `every day at 9am`, `every weekday at 9am` or a day of the week. Double-check the preview, especially near daylight saving changes. It uses the Slack time zone saved at creation, with UTC as the fallback. Recurring times skip a missing hour and run once in a repeated hour. Relative delays use elapsed time.
+**Use `/routine` for a guaranteed preview.** Ordinary DMs and mentions can start work immediately if Sandstorm doesn't recognize the schedule. Write the time first in English. Use `in 2 hours`, `tomorrow at 14:30`, `YYYY-MM-DD at 09:00`, `every day at 9am`, `every weekday at 9am` or a day of the week.
+
+Double-check the preview, especially near daylight saving changes. It uses the Slack time zone saved at creation, with UTC as the fallback. Recurring times skip a missing hour and run once in a repeated hour. Relative delays use elapsed time.
 
 Give the task enough context to stand alone. Scheduled tasks start fresh. They skip original files, saved preferences, the company brain, Slack search and personal connections. Only an explicit thread destination includes earlier thread text. The scheduled prompt itself will appear at the destination. Keep confidential material out of public tasks.
 

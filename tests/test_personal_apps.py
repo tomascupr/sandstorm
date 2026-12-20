@@ -345,6 +345,7 @@ def test_read_only_extension(monkeypatch):
         '{"asana":["GMAIL_FETCH_EMAILS"]}',
         '{"composio":["COMPOSIO_SEARCH_TOOLS"]}',
         '{"docs":["DOCS_GET_DOCUMENT"]}',
+        '{"tasks":["TASKS_GET_TASK"]}',
         '{"asana":[]}',
         json.dumps({f"app{i}": [f"APP{i}_GET_ITEM"] for i in range(31)}),
     ],

@@ -25,6 +25,11 @@ runs there and calls the selected model endpoint. A tool can send information to
 service. Ordinary Slack threads can resume a paused sandbox. Read the
 [deployment guide](deployment.md) before choosing a region or retention policy.
 
+[Personal app lookups](personal-apps.md#where-the-data-goes) use an optional
+Composio project for sign-in and reads. A fresh sandbox and your model receive
+the question and selected app results. [Slack routines](routines.md) save their
+instructions locally and post to the confirmed destination.
+
 Sourced Slack answers use a fresh, tool-free sandbox. The model still receives the
 selected evidence. The optional learning classifier can send a candidate message to
 a separate model endpoint. Review those providers and any

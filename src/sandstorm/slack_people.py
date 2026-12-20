@@ -10,6 +10,13 @@ _MENTION = re.compile(r"<@([UW][A-Z0-9]{1,24})(?:\|[^>\n]{0,80})?>")
 _ID = re.compile(r"[UW][A-Z0-9]{1,24}")
 
 
+def message_prompt(text: str, bot: str) -> str:
+    """Apply the same mention handling to new events, thread history and reactions."""
+    if bot:
+        text = re.sub(rf"<@{re.escape(bot)}(?:\|[^>]*)?>", "", text)
+    return text.strip()
+
+
 async def display_names(
     client, messages: Iterable[tuple[str | None, str]], *, exclude: str = ""
 ) -> dict[str, str]:

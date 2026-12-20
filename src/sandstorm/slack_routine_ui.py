@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .routine_time import parse_plan, routine_request
 from .routines import Routine, RoutineStore
+from .slack_apps import app_request
 from .slack_blocks import button, section
 from .slack_routines import can_deliver, routine_policy
 from .slack_search import sensitive
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _LIST = {"my routines", "list routines"}
 _HERE = re.compile(r"^(?:(?:can|could) you )?(?:please )?schedule\s+here(?:\s+|$)", re.I)
-_PERSONAL = re.compile(r"(?:follow up (?:on )?)?my [\w .-]{1,60}:", re.I)
 _PREFIX = "sandstorm_routine_"
 _STALE = "That control is no longer available. Open /routine to check your current schedules."
 _EXPIRED = "Preview expired or already used. Check /routine before sending the request again."
@@ -246,7 +246,8 @@ class RoutineUI:
                     return {"text": "Remove possible credentials and try again."}
                 tz, now = member.get("tz") or "UTC", int(time())
                 plan = parse_plan(text[here.end() :] if here else text, tz=tz, now=now)
-                if not plan.reminder and _PERSONAL.match(plan.prompt):
+                task = re.sub(r"^follow up (?:on )?", "", plan.prompt, flags=re.I)
+                if not plan.reminder and app_request(task):
                     return {
                         "text": "Personal apps are only available in live DMs. "
                         "Try a reminder instead, like ‘Remind me in 1 hour to check Gmail’."

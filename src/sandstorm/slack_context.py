@@ -11,6 +11,7 @@ from .config import load_sandstorm_config
 from .memory import Memory, memory_store
 from .models import QueryRequest
 from .slack_access import full_member
+from .slack_apps import personal_message
 from .slack_blocks import excerpt
 from .slack_files import _download_thread_files
 from .slack_people import display_names, expand_mentions
@@ -63,6 +64,7 @@ async def _fetch_thread_messages(
     thread_ts: str,
     *,
     latest: str | None = None,
+    bot: str = "",
     warnings: list[str] | None = None,
 ) -> list[dict]:
     """Collect at most three pages and preserve partial context on rate limits."""
@@ -89,6 +91,8 @@ async def _fetch_thread_messages(
             warnings.append("I couldn't read the full thread. Include any missing details here.")
     if latest:
         messages = [msg for msg in messages if msg.get("ts") != latest]
+    if channel.startswith("D"):
+        messages = [m for m in messages if not personal_message(m, bot)]
     if len(messages) > 40:
         if warnings is not None:
             warnings.append(_PARTIAL_THREAD)
@@ -189,7 +193,7 @@ async def prepare_request(
     prior: list[dict] = []
     if timestamp != thread_ts:
         prior = await _fetch_thread_messages(
-            client, channel, thread_ts, latest=timestamp, warnings=warnings
+            client, channel, thread_ts, latest=timestamp, bot=bot_user_id, warnings=warnings
         )
     if read_files:
         async with asyncio.TaskGroup() as group:

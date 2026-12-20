@@ -22,6 +22,9 @@ features:
   agent_view:
     agent_description: "Ask what your team decided, analyze a file or turn a discussion into a plan. Check the sources, follow progress and continue in this thread."
   slash_commands:
+    - command: /my-apps
+      description: Connect and manage your personal accounts for read-only DM requests
+      should_escape: false
     - command: /routine
       description: Schedule a task or reminder, review upcoming runs, pause or delete a routine
       usage_hint: "[here] [every Monday at 9am research supplier news]"

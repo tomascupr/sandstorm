@@ -14,8 +14,10 @@ from .app_home import publish_home_view, register_home_actions, suggest_prompts
 from .routines import RoutineStore
 from .slack_access import tenant_id
 from .slack_agent import SlackAgent
+from .slack_apps import app_request, personal_message, register_apps
 from .slack_brain_ui import register_brain, review_notice
 from .slack_commands import register_commands
+from .slack_people import message_prompt
 from .slack_routine_ui import RoutineUI
 from .slack_routines import RoutineWorker, running_routines
 
@@ -85,9 +87,7 @@ def create_slack_app(
             or not event.get("ts")
         ):
             return
-        prompt = (event.get("text") or "").strip()
-        if bot_user_id:
-            prompt = re.sub(rf"<@{re.escape(bot_user_id)}(?:\|[^>]*)?>", "", prompt).strip()
+        prompt = message_prompt(event.get("text") or "", bot_user_id or "")
         if not prompt:
             if not event.get("files"):
                 await client.chat_postMessage(
@@ -98,7 +98,24 @@ def create_slack_app(
                 return
             prompt = "Summarize the attached files and highlight anything that needs attention."
         shared = bool(body.get("is_ext_shared_channel") or event.get("is_ext_shared_channel"))
-        if await routines.handle(client, event, context, prompt, shared=shared):
+        personal = app_request(prompt)
+        if personal:
+            if shared or not event["channel"].startswith("D") or event.get("channel_type") != "im":
+                await client.chat_postEphemeral(
+                    channel=event["channel"],
+                    user=user_id,
+                    text="Ask me in a direct message to use a personal app. Try /my-apps.",
+                )
+                return
+            if not personal[1] or event.get("files"):
+                await client.chat_postMessage(
+                    channel=event["channel"],
+                    thread_ts=event.get("thread_ts") or event["ts"],
+                    text="Ask a question without attachments. Try “My Linear: What’s due today?”",
+                )
+                return
+            prompt = personal[1]
+        elif await routines.handle(client, event, context, prompt, shared=shared):
             return
         await agent.turn(
             event,
@@ -107,6 +124,7 @@ def create_slack_app(
             prompt=prompt,
             user_id=user_id,
             shared=shared,
+            personal=personal[0] if personal else None,
         )
 
     @app.event("app_mention")
@@ -241,6 +259,7 @@ def create_slack_app(
         )
 
     register_commands(app, agent)
+    register_apps(app)
     register_brain(app, agent.brain)
     register_home_actions(app)
 
@@ -302,6 +321,8 @@ def create_slack_app(
             return
         message = response.get("message") or {}
         if message.get("ts") != ts or response.get("channel", channel) != channel:
+            return
+        if channel.startswith("D") and personal_message(message, context.get("bot_user_id") or ""):
             return
 
         for trigger in matches:

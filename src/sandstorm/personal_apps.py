@@ -10,6 +10,10 @@ import secrets
 _API = "https://backend.composio.dev/api/v3.1"
 _UNAVAILABLE = "I couldn't reach your connected app. Please try again."
 _INVALID = "I couldn't verify the connection. Please reconnect the app."
+# Reserve natural introductions such as "My question:" for ordinary Slack work.
+PROSE_PREFIXES = frozenset(
+    ["ask", "goal", "goals", "note", "notes", "plan", "question", "request", "task", "tasks"]
+)
 
 # Reviewed against https://docs.composio.dev/toolkits/<slug>. Composio's action
 # tags are best-effort hints. Never grant a whole toolkit based on tags alone.
@@ -67,6 +71,7 @@ def _toolkits() -> dict[str, tuple[str, ...]]:
             if (
                 not re.fullmatch(r"[a-z][a-z0-9_]{0,23}", slug)
                 or slug in allowed
+                or slug in PROSE_PREFIXES
                 or slug in {"composio", "calendar", "docs", "drive", "sheets"}
                 or not isinstance(names, list)
                 or not 1 <= len(names) <= 8

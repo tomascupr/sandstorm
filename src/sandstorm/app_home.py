@@ -13,6 +13,7 @@ from .config import load_sandstorm_config
 from .memory import memory_store
 from .slack_access import full_member, is_admin, public_membership, tenant_id
 from .slack_approvals import approval_tools
+from .slack_apps import apps_enabled
 from .slack_blocks import button, excerpt, plain, section
 from .slack_brain import brain_enabled
 from .slack_search import search_enabled
@@ -159,6 +160,14 @@ def _guide(member: bool) -> list[dict]:
                 "Schedule a task or reminder in Messages. Try “Remind me in 30 minutes to "
                 "review the forecast”. You can check the time and destination before saving.",
                 accessory=button("My routines", "sandstorm_routines_home", "list"),
+            )
+        )
+    if member and apps_enabled():
+        blocks.append(
+            section(
+                "Connect your accounts for private lookups. In Messages, try "
+                "“My Calendar: What’s my first meeting tomorrow?”",
+                accessory=button("My apps", "sandstorm_apps_home", "list"),
             )
         )
     if brain_enabled() and member:
