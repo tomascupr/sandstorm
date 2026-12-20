@@ -123,7 +123,7 @@ class TestAutoRegisterWebhook:
         with (
             patch("sandstorm.main.register_webhook", return_value="example") as register,
             patch("sandstorm.main.webhook_request") as deregister,
-            patch("sandstorm.main._setup_triggers", return_value=None) as setup,
+            patch("sandstorm.trigger_runtime.load_triggers", return_value=[]) as setup,
         ):
             if stage == "startup":
                 setup.side_effect = RuntimeError("interrupted")

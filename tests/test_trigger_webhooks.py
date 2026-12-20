@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from sandstorm import main
+from sandstorm import main, trigger_runtime
 from sandstorm.triggers import load_triggers
 
 
@@ -31,23 +31,24 @@ def webhook(name, secret):
 @pytest.fixture
 def post(monkeypatch, test_env):
     recorded = Mock()
-    monkeypatch.setattr(main, "run_store", recorded)
+    monkeypatch.setattr(trigger_runtime, "run_store", recorded)
     prompts = []
 
     async def run(request, request_id):
         prompts.append(request.prompt)
         yield '{"type":"result","subtype":"success"}'
 
-    monkeypatch.setattr(main, "run_agent_in_sandbox", run)
+    monkeypatch.setattr(trigger_runtime, "run_agent_in_sandbox", run)
 
     async def send(config, calls):
         server = FastAPI()
-        monkeypatch.setattr(main, "load_sandstorm_config", lambda: {"triggers": config})
-        await main._setup_triggers(server)
         statuses = []
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=server), base_url="http://test"
-        ) as client:
+        async with (
+            trigger_runtime.active_triggers(server, {"triggers": config}) as tasks,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server), base_url="http://test"
+            ) as client,
+        ):
             for name, secret in calls:
                 headers = {
                     "X-Event-ID": "event-001",
@@ -63,7 +64,7 @@ def post(monkeypatch, test_env):
                     f"/triggers/{name}", headers=headers, json={"title": "Q&A"}
                 )
                 statuses.append(response.status_code)
-        await asyncio.gather(*main._TRIGGER_TASKS)
+            await asyncio.gather(*tasks)
         return statuses, prompts, recorded
 
     return send
@@ -118,3 +119,65 @@ def test_malformed_reference_does_not_expose_embedded_value(post, caplog):
     assert statuses == [404]
     assert not prompts
     assert "sensitive" not in caplog.text
+
+
+def test_shutdown_drains_a_trigger_even_after_the_agent_result(monkeypatch, test_env_no_auth):
+    """The SDK can publish its result before file delivery and sandbox cleanup."""
+    from sandstorm import cancellation
+
+    async def exercise():
+        server = FastAPI()
+        started, released = asyncio.Event(), asyncio.Event()
+        config = {"triggers": [webhook("orders", "local")]}
+        monkeypatch.setattr(main, "load_sandstorm_config", lambda: config)
+
+        async def running(request, request_id):
+            try:
+                yield '{"type":"result","subtype":"success","num_turns":2}'
+                started.set()
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                released.set()
+
+        monkeypatch.setattr(trigger_runtime, "run_agent_in_sandbox", running)
+        async with (
+            main.lifespan(server),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server), base_url="http://test"
+            ) as client,
+        ):
+            response = await client.post(
+                "/triggers/orders", headers={"X-Sandstorm-Trigger-Secret": "local"}, json={}
+            )
+            assert response.status_code == 202
+            await asyncio.wait_for(started.wait(), 2)
+            run_id = main.run_store.list()[0]["id"]
+            assert cancellation.is_registered(run_id)
+        assert released.is_set()
+        assert not cancellation.is_registered(run_id)
+        run = main.run_store.get(run_id)
+        assert run.status == "error" and run.error == "Worker stopped" and run.num_turns == 2
+
+    asyncio.run(exercise())
+
+
+def test_restarting_the_same_server_removes_old_routes_and_secrets(monkeypatch):
+    async def exercise():
+        server = FastAPI()
+        baseline = list(server.routes)
+        config = {"triggers": [webhook("orders", "old")]}
+        monkeypatch.setattr(main, "load_sandstorm_config", lambda: config)
+        async with main.lifespan(server):
+            assert "/triggers/orders" in server.openapi()["paths"]
+        assert server.routes == baseline
+        config["triggers"].clear()
+        async with main.lifespan(server):
+            assert "/triggers/orders" not in server.openapi()["paths"]
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server), base_url="http://test"
+            ) as client:
+                response = await client.post("/triggers/orders", json={})
+            assert response.status_code == 404
+
+    asyncio.run(exercise())

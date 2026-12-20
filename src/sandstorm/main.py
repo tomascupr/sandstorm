@@ -45,6 +45,7 @@ from .telemetry import (
     record_webhook_event,
     set_span_error,
 )
+from .trigger_runtime import active_triggers
 
 load_dotenv()
 
@@ -86,138 +87,6 @@ def _auto_register_webhook() -> str | None:
     return webhook_id
 
 
-_TRIGGER_TASKS: set[asyncio.Task] = set()
-
-
-def _spawn_trigger_task(coro) -> asyncio.Task:
-    """Fire-and-forget a trigger coroutine, keeping a strong reference.
-
-    asyncio only holds weak references to tasks, so without a pinning set a
-    long agent run could be garbage-collected mid-flight. The done-callback
-    removes the task on completion so the set doesn't grow unbounded.
-    """
-    task = asyncio.create_task(coro)
-    _TRIGGER_TASKS.add(task)
-    task.add_done_callback(_TRIGGER_TASKS.discard)
-    return task
-
-
-async def _setup_triggers(app: FastAPI):
-    """Load triggers from sandstorm.json, mount webhook routes, start cron."""
-    from .triggers import (
-        TriggerDefinition,
-        load_triggers,
-        render_prompt,
-        resolve_webhook_secret,
-        start_cron_scheduler,
-        verify_webhook_secret,
-    )
-
-    config = load_sandstorm_config()
-    if config is None:
-        return None
-    try:
-        triggers = load_triggers(config)
-    except ValueError as exc:
-        logger.error("Invalid triggers in sandstorm.json: %s", exc)
-        return None
-    if not triggers:
-        return None
-
-    async def _fire_trigger(trigger: TriggerDefinition, *, rendered: str | None = None) -> None:
-        prompt = rendered if rendered is not None else trigger.prompt
-        req_id = f"trigger-{trigger.name}-{uuid.uuid4().hex[:6]}"
-        try:
-            request = QueryRequest(
-                prompt=prompt,
-                model=None,
-                max_turns=None,
-                timeout=None,
-                files=None,
-                output_format={},
-                team_id="__trigger__",
-                user_id=trigger.name,
-                anthropic_api_key=None,
-                e2b_api_key=None,
-                openrouter_api_key=None,
-            )
-        except ValueError:
-            # Validation errors can include the full request, including the payload.
-            logger.error(
-                "[%s] trigger %s: invalid prompt or provider settings", req_id, trigger.name
-            )
-            return
-        run_store.create(
-            id=req_id,
-            prompt=prompt,
-            model=None,
-            team_id="__trigger__",
-            user_id=trigger.name,
-            raw_prompt=prompt,
-        )
-        cancellation.register_run(req_id)
-        outcome = RunOutcome()
-        try:
-            async for line in run_agent_in_sandbox(request, req_id):
-                outcome.consume(line)
-        except Exception:
-            logger.exception("[%s] trigger %s failed", req_id, trigger.name)
-            outcome.error = "trigger execution failed"
-        finally:
-            outcome.finish(run_store, req_id)
-            cancellation.unregister_run(req_id)
-
-    for trigger in triggers:
-        if trigger.type != "webhook":
-            continue
-
-        try:
-            secret = resolve_webhook_secret(trigger.secret)
-        except ValueError as exc:
-            logger.error("Webhook trigger %r disabled: %s", trigger.name, exc)
-            continue
-
-        def _make_handler(t: TriggerDefinition, expected_secret: str | None):
-            async def _handler(request: Request) -> JSONResponse:
-                header = request.headers.get("x-sandstorm-trigger-secret")
-                if not verify_webhook_secret(expected_secret, header):
-                    return JSONResponse({"error": "invalid trigger secret"}, status_code=401)
-                try:
-                    body = await request.json()
-                except Exception:
-                    # Malformed / non-JSON payloads don't silently become {}:
-                    # the prompt template likely expects {{body.*}} and we'd
-                    # fire the agent with mostly-empty context, which is
-                    # surprising. Return 400 so the caller fixes the request.
-                    return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-                rendered = render_prompt(
-                    t.prompt,
-                    body=body if isinstance(body, dict) else {"raw": body},
-                    headers=dict(request.headers),
-                )
-                _spawn_trigger_task(_fire_trigger(t, rendered=rendered))
-                return JSONResponse({"status": "accepted", "trigger": t.name}, status_code=202)
-
-            return _handler
-
-        app.add_api_route(
-            trigger.path or "",
-            _make_handler(trigger, secret),
-            methods=["POST"],
-            name=f"trigger_{trigger.name}",
-            summary=f"Sandstorm trigger: {trigger.name}",
-        )
-        logger.info("Mounted webhook trigger %s at %s", trigger.name, trigger.path)
-
-    async def _fire_cron(t: TriggerDefinition) -> None:
-        # Fire-and-forget so the cron scheduler's own loop doesn't block on
-        # the agent run — two co-scheduled triggers must fire together, not
-        # serialise behind a 5-minute agent on a 2-minute cron.
-        _spawn_trigger_task(_fire_trigger(t, rendered=None))
-
-    return await start_cron_scheduler(triggers, _fire_cron)
-
-
 def _auto_deregister_webhook(webhook_id: str | None) -> None:
     """Deregister the auto-registered E2B webhook (best-effort cleanup)."""
     if webhook_id is None:
@@ -241,13 +110,8 @@ async def lifespan(app: FastAPI):
     if not _WEBHOOK_SECRET:
         logger.warning("SANDSTORM_WEBHOOK_SECRET is unset. Webhook verification is disabled.")
     try:
-        scheduler_task = await _setup_triggers(app)
-        try:
+        async with active_triggers(app, load_sandstorm_config()):
             yield
-        finally:
-            if scheduler_task is not None:
-                scheduler_task.cancel()
-                await asyncio.gather(scheduler_task, return_exceptions=True)
     finally:
         _auto_deregister_webhook(webhook_id)
 

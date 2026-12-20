@@ -154,7 +154,8 @@ and check the next run with `ds trigger list`.
 
 `ds serve` loads schedules and webhook routes at startup. Use one
 scheduler process to avoid duplicate runs. Schedules support minute
-intervals. Runs can overlap. Missed schedules are skipped during downtime,
-and accepted webhook jobs have no durable queue. Make operations safe to
-repeat and handle duplicate events upstream. Cron and webhook jobs have
-no default Slack recipient. Configure tools and delivery explicitly.
+intervals. Runs can overlap. Shutdown stops running jobs and waits for sandbox
+cleanup. Missed schedules are skipped during downtime, and accepted webhook
+jobs have no durable queue. Check which actions finished before retrying,
+make operations safe to repeat and handle duplicate events upstream. Cron and
+webhook jobs have no default Slack recipient. Configure delivery explicitly.
