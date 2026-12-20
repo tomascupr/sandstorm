@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .brain import BrainStore, Fact
 from .brain_extract import ClassificationUnavailable, classify, local_candidate, model_available
+from .slack_access import full_member, is_admin, public_membership
 from .slack_decisions import DecisionRequest, decision_buttons, decision_request, recent_replies
 from .slack_search import (
     Evidence,
@@ -47,59 +48,6 @@ def daily_limit() -> int:
     return int(raw)
 
 
-def _internal_public(channel: dict, team: str, channel_id: str) -> bool:
-    """A C prefix alone proves neither current membership nor visibility."""
-    return (
-        channel.get("id") == channel_id
-        and channel.get("is_channel") is True
-        and channel.get("is_private") is False
-        and channel.get("is_archived") is False
-        and channel.get("is_shared") is False
-        and not channel.get("is_org_shared")
-        and not channel.get("is_ext_shared")
-        and not channel.get("is_pending_ext_shared")
-        and not channel.get("pending_shared")
-        and (channel.get("context_team_id") or team) == team
-        and not (set(channel.get("shared_team_ids") or []) - {team})
-    )
-
-
-async def _joined(client, channel: str) -> bool:
-    """Some conversations.info responses omit is_member. Check the bot's own memberships."""
-    cursor = None
-    for _ in range(3):
-        page = await client.users_conversations(
-            types="public_channel", exclude_archived=True, limit=200, cursor=cursor
-        )
-        if any(c.get("id") == channel for c in page.get("channels") or []):
-            return True
-        cursor = (page.get("response_metadata") or {}).get("next_cursor")
-        if not cursor:
-            break
-    # A missing or truncated listing cannot prove the bot has left.
-    return False
-
-
-async def _member(client, team: str, user_id: str) -> dict | None:
-    """Only full internal workspace members have access to all local public channels."""
-    if not team or not user_id:
-        return None
-    response = await client.users_info(user=user_id)
-    user = response.get("user") or {}
-    if (
-        user.get("id") != user_id
-        or user.get("team_id") != team
-        or user.get("is_restricted") is not False
-        or user.get("is_ultra_restricted") is not False
-        or user.get("deleted") is not False
-        or user.get("is_bot") is not False
-        or user.get("is_stranger")
-        or user.get("is_app_user")
-    ):
-        return None
-    return user
-
-
 class SlackBrain:
     """Scope knowledge by workspace, even for an enterprise-wide Slack installation."""
 
@@ -123,40 +71,10 @@ class SlackBrain:
                 self.store.purge_team(team)
 
     async def _public(self, client, team: str, channel: str) -> bool:
-        try:
-            result = await client.conversations_info(channel=channel)
-        except Exception as exc:
-            if (getattr(exc, "response", None) or {}).get("error") in (
-                "channel_not_found",
-                "not_in_channel",
-            ):
-                self.invalidate(team, channel)
-            return False
-        info = result.get("channel") or {}
-        if info.get("id") != channel:
-            return False
-        if info.get("is_member") is False or any(
-            info.get(flag)
-            for flag in (
-                "is_private",
-                "is_archived",
-                "is_shared",
-                "is_ext_shared",
-                "is_org_shared",
-                "is_pending_ext_shared",
-                "pending_shared",
-            )
-        ):
+        member = await public_membership(client, team, channel)
+        if member is False:
             self.invalidate(team, channel)
-            return False
-        if not _internal_public(info, team, channel):
-            return False
-        if "is_member" in info:
-            return info["is_member"] is True
-        try:
-            return await _joined(client, channel)
-        except Exception:
-            return False
+        return member is True
 
     async def observe(self, client, event: dict, team: str, *, shared: bool, bot: str) -> None:
         """Never respond, call tools, open a sandbox or subscribe to private traffic here."""
@@ -217,7 +135,7 @@ class SlackBrain:
             async with self._slots, asyncio.timeout(18):
                 if not await self._public(client, team, channel):
                     return
-                if not await _member(client, team, author):
+                if not await full_member(client, team, author):
                     return
                 if self._learning.get(key) != revision:
                     return
@@ -333,7 +251,7 @@ class SlackBrain:
                     known.setdefault(fact.id, fact)
             for fact in self.store.search(team, query, limit=_MAX_SOURCES):
                 known.setdefault(fact.id, fact)
-        if not known or not await _member(client, team, event["user"]):
+        if not known or not await full_member(client, team, event["user"]):
             return other
         if not dm and not await self._public(client, team, channel):
             return [item for item in other if item.channel == channel]
@@ -358,7 +276,7 @@ class SlackBrain:
         if raw.lower() == "help":
             await respond(text=_HELP)
             return
-        user = await _member(client, team, user_id)
+        user = await full_member(client, team, user_id)
         if (
             not user
             or not channel
@@ -376,7 +294,7 @@ class SlackBrain:
                 await respond(text=_HELP)
                 return
             fact = self.store.get(team, fact_id)
-            admin = user.get("is_admin") is True or user.get("is_owner") is True
+            admin = is_admin(user)
             if not fact or not (admin or fact.author_id == user_id):
                 await respond(
                     text="Only the source author or a workspace admin can change this entry."
@@ -426,7 +344,7 @@ class SlackBrain:
             return None
         prompt = f"{verb.capitalize()} {value[-1]}"
         intent = decision_request(prompt)
-        if not intent or not await _member(client, team, user):
+        if not intent or not await full_member(client, team, user):
             return None
         fact = self.store.get(team, intent.fact_id)
         if not fact or fact.kind != "decision" or not await self._verified(client, team, [fact]):
@@ -453,7 +371,7 @@ class SlackBrain:
         self, client, team: str, channel: str, message: dict, fact: Fact | None
     ) -> Evidence | None:
         ts = message["ts"]
-        if not await _member(client, team, message["user"]):
+        if not await full_member(client, team, message["user"]):
             return None
         if fact:
             return await self._read(client, fact)
@@ -476,7 +394,7 @@ class SlackBrain:
             not fact
             or fact.kind != "decision"
             or (not dm and channel != fact.channel_id)
-            or not await _member(client, team, event["user"])
+            or not await full_member(client, team, event["user"])
         ):
             return []
         sources = await self._verified(client, team, [fact])
@@ -640,7 +558,7 @@ class SlackBrain:
                 return False
         if not known:
             return True
-        if not await _member(client, team, user):
+        if not await full_member(client, team, user):
             return False
         current = await self._verified(client, team, known)
         return current == [source for source in sources if source.fact_id]

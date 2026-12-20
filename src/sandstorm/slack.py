@@ -20,6 +20,7 @@ from .memory import memory_store
 from .models import QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
+from .slack_access import tenant_id
 from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
 from .slack_context import prepare_request
@@ -41,10 +42,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 ThreadKey = tuple[str, str, str]
-
-
-def _tenant(context) -> str:
-    return context.get("enterprise_id") or context.get("team_id") or ""
 
 
 def _session_title(prompt: str) -> str:
@@ -260,7 +257,7 @@ class SlackAgent:
         trigger_ts: str | None = None,
         reaction: str | None = None,
     ) -> None:
-        tenant = _tenant(context)
+        tenant = tenant_id(context)
         workspace = context.get("team_id")
         if not tenant or not workspace or not user_id or not event.get("ts"):
             return
@@ -627,7 +624,7 @@ def create_slack_app(
         run = run_store.get(run_id)
         if (
             not run
-            or run.team_id != _tenant(context)
+            or run.team_id != tenant_id(context)
             or run.channel_id != channel
             or sentiment not in ("positive", "negative")
             or run.thread_ts != (body.get("message") or {}).get("thread_ts")
@@ -816,7 +813,7 @@ def create_slack_app(
             entities = (event.get("context") or {}).get("entities") or []
             await suggest(client, event.get("channel"), entities=entities)
         elif event.get("tab") == "home":
-            await publish_home_view(client, user_id=event["user"], team_id=_tenant(context))
+            await publish_home_view(client, user_id=event["user"], team_id=tenant_id(context))
 
     @app.action("sandstorm_forget_memory")
     async def handle_forget_memory_action(ack, body, client, context):

@@ -394,6 +394,24 @@ def test_reset_beats_delayed_model(w, monkeypatch):
     assert not brain.store.search("T1", "")
 
 
+def test_inconclusive_access_check_hides_knowledge_until_slack_confirms_visibility(w):
+    w.send(evidence())
+    [fact] = BrainStore().search("T1", "Atlas")
+    w.responses["users.info"] = RuntimeError("offline")
+    assert "blocks" not in command(w, "Atlas")
+    w.responses["users.info"] = lambda p: {"user": member(p["user"])}
+    info = public()
+    del info["is_private"]
+    w.responses["conversations.info"] = {"channel": info}
+    assert "blocks" not in command(w, "Atlas")
+    assert BrainStore().get("T1", fact.id) == fact
+    w.responses["conversations.info"] = {"channel": public()}
+    assert fact.id in str(command(w, "Atlas")["blocks"])
+    w.responses["conversations.info"] = {"channel": public(shared_team_ids=["T1", "T2"])}
+    assert "blocks" not in command(w, "Atlas")
+    assert BrainStore().get("T1", fact.id) is None
+
+
 def test_public_channel_without_membership_flag_requires_positive_confirmation(w):
     info = public()
     info.pop("is_member")
