@@ -152,8 +152,10 @@ runs. Include it explicitly in request and Slack tool lists.
 
 Run `ds add --list` to see bundled integrations. For example, `ds add linear`
 writes a server entry in `mcp_servers` and updates `.env` and `.env.example`.
-If `allowed_tools` is present, the installer also adds that toolpack's rules.
-Review them before use. A conflicting definition needs `--force` to replace it.
+For a new server, the installer adds its default rules to an existing
+`allowed_tools` list unless it already contains rules for that server.
+Review them before use. Reinstalling a server preserves existing tool
+restrictions, even when you replace the server definition with `--force`.
 
 In any server setting, `${NAME}` requires an environment variable and
 `${NAME:-default}` supplies a fallback for an unset variable. The request's

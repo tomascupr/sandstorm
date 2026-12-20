@@ -203,10 +203,9 @@ def _install_toolpack_config(
             raise click.ClickException(
                 "sandstorm.json field 'allowed_tools' must be a list of strings."
             )
-        for tool in toolpack.allowed_tools:
-            if tool not in allowed_tools:
-                allowed_tools.append(tool)
-                changed = True
+        # Reinstalling a server or rotating a key must keep the owner's narrower policy.
+        if existing is None and not mcp_server_allowed(server_name, allowed_tools):
+            allowed_tools.extend(toolpack.allowed_tools)
 
     return changed
 
@@ -307,10 +306,11 @@ def add(
         env_files_changed |= upsert_env_file(env_path, name, value)
         env_files_changed |= upsert_env_file(example_path, name, "")
 
-    if custom_slug and not mcp_server_allowed(custom_slug, config.get("allowed_tools")):
+    server_name = toolpack.mcp_server_name
+    if not mcp_server_allowed(server_name, config.get("allowed_tools")):
         click.echo(
-            f"Configured {custom_slug} in {config_path.name}. Its tools are disabled.\n"
-            f'Add "mcp__{custom_slug}__<tool>" to the allowed_tools list in {config_path.name}. '
+            f"Configured {server_name} in {config_path.name}. Its tools are disabled.\n"
+            f'Add "mcp__{server_name}__<tool>" to the allowed_tools list in {config_path.name}. '
             "Replace <tool> with the exact tool name you want to permit."
         )
     elif config_changed:

@@ -752,6 +752,28 @@ class TestCli:
         assert config["mcp_servers"]["linear"]["command"] == "npx"
         assert config["mcp_servers"]["unrelated"] == {"command": "other"}
 
+    @pytest.mark.parametrize("tools", [[], ["Read", "mcp__linear__get_issue"]])
+    def test_add_preserves_existing_tool_restrictions_on_reinstall(
+        self, tmp_path, monkeypatch, tools
+    ):
+        monkeypatch.setenv("LINEAR_API_KEY", "local-placeholder")
+        path = tmp_path / "sandstorm.json"
+        project = {"mcp_servers": {"linear": {"command": "custom"}}, "allowed_tools": tools}
+        path.write_text(json.dumps(project))
+        for extra in (["--force"], []):
+            result = CliRunner().invoke(cli, ["add", "linear", *extra])
+            assert result.exit_code == 0, result.output
+            assert ("tools are disabled" in result.output) == (not tools)
+            assert json.loads(path.read_text())["allowed_tools"] == tools
+
+    def test_add_honors_tool_restrictions_set_before_install(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LINEAR_API_KEY", "local-placeholder")
+        path = tmp_path / "sandstorm.json"
+        tools = ["Read", "mcp__linear__get_issue"]
+        path.write_text(json.dumps({"allowed_tools": tools}))
+        result = CliRunner().invoke(cli, ["add", "linear"])
+        assert result.exit_code == 0 and json.loads(path.read_text())["allowed_tools"] == tools
+
     def test_add_rejects_invalid_allowed_tools_shape(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         _disable_dotenv(monkeypatch)
