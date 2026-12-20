@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from types import TracebackType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import httpx
+
+_INSTALL_CLIENT = 'Install the client extra with uv add "duvo-sandstorm[client]".'
 
 
 @dataclass
@@ -21,12 +22,19 @@ class SandstormEvent:
     @property
     def text(self) -> str | None:
         """Extract assistant text content, if any."""
-        if self.type != "assistant":
+        message = self.data.get("message")
+        if self.type != "assistant" or not isinstance(message, dict):
             return None
-        parts = []
-        for block in self.data.get("message", {}).get("content", []):
-            if block.get("type") == "text":
-                parts.append(block["text"])
+        content = message.get("content")
+        if not isinstance(content, list):
+            return None
+        parts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
         return "".join(parts) if parts else None
 
 
@@ -53,7 +61,12 @@ class SandstormClient:
         self._client: httpx.AsyncClient | None = None
 
     async def __aenter__(self) -> SandstormClient:
-        import httpx
+        if self._client is not None:
+            raise RuntimeError("This SandstormClient is already active")
+        try:
+            import httpx
+        except ImportError as exc:
+            raise RuntimeError(_INSTALL_CLIENT) from exc
 
         headers = {}
         if self.api_key:
@@ -65,20 +78,19 @@ class SandstormClient:
         )
         return self
 
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        if self._client:
-            await self._client.aclose()
+    async def __aexit__(self, *_exc_info: object) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
+
+    def _active_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            raise RuntimeError("Use 'async with' to create the client")
+        return self._client
 
     async def health(self) -> dict:
         """Check server health."""
-        if self._client is None:
-            raise RuntimeError("Use 'async with' to create the client")
-        resp = await self._client.get("/health")
+        resp = await self._active_client().get("/health")
         resp.raise_for_status()
         return resp.json()
 
@@ -105,16 +117,12 @@ class SandstormClient:
         Yields:
             SandstormEvent for each SSE event.
         """
-        if self._client is None:
-            raise RuntimeError("Use 'async with' to create the client")
+        client = self._active_client()
 
         try:
             from httpx_sse import aconnect_sse
         except ImportError as exc:
-            raise RuntimeError(
-                "SandstormClient.query() requires the client extra. "
-                'Install with: pip install "duvo-sandstorm[client]"'
-            ) from exc
+            raise RuntimeError(_INSTALL_CLIENT) from exc
 
         body: dict = {"prompt": prompt, **kwargs}
         if model is not None:
@@ -126,10 +134,12 @@ class SandstormClient:
         if files is not None:
             body["files"] = files
 
-        async with aconnect_sse(self._client, "POST", "/query", json=body) as event_source:
+        async with aconnect_sse(client, "POST", "/query", json=body) as event_source:
+            event_source.response.raise_for_status()
             async for sse in event_source.aiter_sse():
                 try:
                     data = json.loads(sse.data)
                 except (json.JSONDecodeError, TypeError):
                     continue
-                yield SandstormEvent(type=data.get("type", "unknown"), data=data)
+                if isinstance(data, dict):
+                    yield SandstormEvent(type=data.get("type", "unknown"), data=data)

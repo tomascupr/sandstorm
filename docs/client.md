@@ -73,6 +73,10 @@ asyncio.run(main())
 
 - `async with` manages the HTTP connection. The constructor's `timeout`
   controls HTTP timeouts. Passing `timeout` to `query()` sets the sandbox limit.
+- In this checkout, `query()` raises `httpx.HTTPStatusError` when the server
+  rejects a request before streaming. Check `exc.response.status_code` in
+  your exception handler. A task can still fail after streaming begins,
+  so consume the stream through the last event and check the result.
 - `message.data` contains the full parsed JSON object. If you prefer completed
   messages, omit `include_partial_messages` and read `message.text` for the
   concatenated assistant text blocks.
