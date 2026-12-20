@@ -77,7 +77,6 @@ class SlackStream:
     def __init__(
         self,
         client,
-        streamer,
         *,
         channel: str,
         thread_ts: str,
@@ -86,7 +85,7 @@ class SlackStream:
         active: ActiveRun,
     ):
         self.client = client
-        self.stream = streamer
+        self.stream = None
         self.active = active
         self.thread = {"channel": channel, "thread_ts": thread_ts}
         self.recipient = {"recipient_team_id": team_id, "recipient_user_id": user_id}
@@ -100,25 +99,32 @@ class SlackStream:
         self.last_flush = time.monotonic()
         self.fallback = False
 
-    async def _rotate(self) -> None:
-        await self.stream.stop(session_status="processing")
-        self.active.stream_ts = None
+    async def _start_stream(self) -> None:
+        if self.stream is not None:
+            await self.stream.stop(session_status="processing")
+            self.active.stream_ts = None
+            self.started = None
+            self.text_length = 0
+            # A tool may finish after rotation. Keep its title and count its ID
+            # against the new message's limit when we post its final status.
+            self.task_count = len(self.tasks)
         self.stream = await self.client.chat_stream(
             **self.thread, **self.recipient, task_display_mode="plan", buffer_size=1
         )
-        self.started = None
-        self.text_length = self.task_count = 0
-        self.tasks.clear()
 
     async def _send(self, *, text: str = "", chunks: list[dict] | None = None) -> None:
         if self.active.stopped_by or self.fallback:
             return
         try:
             now = time.monotonic()
-            if self.started is not None and (
-                now - self.started >= _ROTATE_AFTER or self.text_length + len(text) > _MAX_TEXT
+            if self.stream is None or (
+                self.started is not None
+                and (
+                    now - self.started >= _ROTATE_AFTER or self.text_length + len(text) > _MAX_TEXT
+                )
             ):
-                await self._rotate()
+                await self._start_stream()
+            assert self.stream is not None
             # Use explicit chunks. On a rejected request the SDK retains its
             # markdown_text buffer and would send it again when stopping.
             if text:
@@ -173,13 +179,15 @@ class SlackStream:
             status = "in_progress"
         else:
             task_id = block.get("tool_use_id", "")
-            title = self.tasks.pop(task_id, None)
+            title = self.tasks.get(task_id)
             if not title:
                 return
             status = "error" if block.get("is_error") else "complete"
         await self._send(
             chunks=[{"type": "task_update", "id": task_id, "title": title, "status": status}]
         )
+        if status != "in_progress":
+            self.tasks.pop(task_id, None)
 
     async def consume(self, event: dict) -> None:
         """Show only main-agent text and tool lifecycles. Never expose raw inputs or results."""
@@ -221,7 +229,7 @@ class SlackStream:
             await self._text(notice)
         await self._flush()
         attached = False
-        if self.started is not None:
+        if self.started is not None and self.stream is not None:
             remaining = [
                 {
                     "type": "task_update",

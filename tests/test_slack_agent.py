@@ -497,6 +497,24 @@ def test_broken_stream_falls_back_without_rerunning(workspace):
     assert w.store.list()[0]["status"] == "completed"
 
 
+@pytest.mark.parametrize("text_size", [0, 12_300])
+def test_first_event_is_a_tool_and_its_status_survives_stream_rotation(workspace, text_size):
+    def event(role, content):
+        return {"type": role, "message": {"content": [content]}}
+
+    workspace.events = [
+        event("assistant", {"type": "tool_use", "name": "Read", "id": "T1"}),
+        assistant("x" * text_size),
+        event("user", {"type": "tool_result", "tool_use_id": "T1", "is_error": True}),
+        assistant("Please attach a new file."),
+        SUCCESS,
+    ]
+    workspace.send(message())
+    tasks = [c for c in workspace.chunks() if c["type"] == "task_update"]
+    assert [(t["id"], t["status"]) for t in tasks] == [("T1", "in_progress"), ("T1", "error")]
+    assert len(workspace.api("chat.startStream")) == (2 if text_size else 1)
+
+
 def test_rotate_stream_and_keep_all_text(workspace):
     w = workspace
     text = "a" * 12_300
