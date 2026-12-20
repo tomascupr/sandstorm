@@ -1,9 +1,12 @@
 # What will your team ask Sandstorm to do?
 
-Start with the [locker pilot](company-agent/README.md). One thread has enough
-evidence to show what passed, who owns the next decision and what still blocks
-launch. [Read the sample report](company-agent/rollout-check.md) or preview the
-request from the repository root with [uv](https://docs.astral.sh/uv/).
+Try [comparing two supplier quotes](price-check/README.md). You get two
+sample CSV files and a reference answer to check. For a live assistant, you
+can also [connect your apps](../docs/personal-apps.md) or
+[schedule a research brief](../docs/routines.md).
+
+For an offline preview, run the fictional [locker pilot](company-agent/README.md)
+from the repository root with [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv run --locked ds demo
@@ -17,7 +20,7 @@ files to see which choices you want to keep.
 
 | Job | Starter for `ds init` | What to borrow |
 | --- | --- | --- |
-| Take a decision from Slack to a plan | `general-assistant` | [A clipboard reaction, reusable skill and one-time approval](company-agent/README.md) |
+| Work on files and follow up in Slack | `general-assistant` | [A price comparison](price-check/README.md) and [a reusable rollout skill](company-agent/README.md) |
 | Choose a vendor | `research-brief` | [Structured competitor profiles](competitive-analysis/README.md) and a [research brief](content-brief/README.md) |
 | Extract risks from a report | `document-analyst` | [Questions for a transcript, report or deck](../src/sandstorm/starters/document-analyst/README.md) |
 | Decide which tickets need a reply today | `support-triage` | [A rubric for uploaded ticket exports](issue-triage/README.md) |

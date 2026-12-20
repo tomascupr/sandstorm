@@ -49,7 +49,9 @@ def test_print_manifest(http, brain, search):
     assert ("channels:read" in scopes["bot"]) == brain
     assert "app_uninstalled" in events
     assert ("message.channels" in events) == brain
-    assert ("/brain" in [item["command"] for item in features["slash_commands"]]) == brain
+    commands = {item["command"] for item in features["slash_commands"]}
+    assert ("/brain" in commands) == brain
+    assert {"/routine", "/my-apps"} <= commands
     assert ("search:read.public" in scopes["bot"]) == search
     assert scopes.get("bot_optional", []) == (["search:read.public"] if search else [])
     assert not scopes.get("user")

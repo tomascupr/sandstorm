@@ -1,16 +1,17 @@
 # Sandstorm guides
 
-**Start with a decision your team keeps revisiting.** Can we launch? Who owns the
-test? Did anyone sign off? [Read a sample answer](../examples/company-agent/rollout-check.md)
-and follow the two messages behind it.
+Run your own AI assistant in Slack. Start with a task you can check, like
+[comparing two supplier quotes](../examples/price-check/README.md). Then
+connect the apps you use and decide what Sandstorm can do for your team.
 
 ## Try Sandstorm
 
 | What you want to do | Where to start |
 | --- | --- |
-| See what the agent would learn before sharing any data | [Run the offline demo](getting-started.md#try-a-decision-from-slack) with a fictional thread. |
 | Bring it into a workspace | [Create a project](getting-started.md#start-a-project), then [install a test app](slack.md#install-a-test-app) in one internal public channel. |
-| Give it a real task | [Analyze a spreadsheet in Slack](slack.md#try-it-in-slack) or [save a launch checklist from the CLI](getting-started.md#run-a-task-and-keep-the-result). |
+| Connect an app | [Link a personal account](personal-apps.md) for private reads, or [give the team a shared tool](custom-mcps.md) for actions. |
+| Put work on a schedule | [Create a reminder or recurring task](routines.md) and choose where it goes. |
+| See what Sandstorm would remember | [Run the offline demo](getting-started.md#try-a-decision-from-slack) with a fictional thread. |
 | Decide whether to run it yourself | [Compare Slack agents](comparison.md) and [see where your data goes](faq-vs-managed-agents.md#where-does-our-data-go). |
 
 ## Give the team control
@@ -28,7 +29,7 @@ and follow the two messages behind it.
 
 ## Build a workflow
 
-Start with a [working example](../examples/README.md). For the locker pilot,
+Start with a [working example](../examples/README.md). In the fictional locker pilot,
 the [skill](../examples/company-agent/skills/decision-to-rollout/SKILL.md) says
 what belongs in a plan. The [project file](../examples/company-agent/sandstorm.json)
 decides which tools it gets and where a 📋 reaction can start it.

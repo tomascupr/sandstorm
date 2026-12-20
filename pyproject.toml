@@ -1,7 +1,7 @@
 [project]
 name = "duvo-sandstorm"
 version = "0.9.2"
-description = "An open-source company agent for Slack, with cited knowledge, files and configurable tool approvals."
+description = "An open-source AI assistant for Slack, owned by your team. Research, analyze files, connect apps and schedule work."
 keywords = ["ai-agents", "anthropic", "claude", "e2b", "fastapi", "openrouter", "sandbox", "slack"]
 readme = "README.md"
 license = "MIT"

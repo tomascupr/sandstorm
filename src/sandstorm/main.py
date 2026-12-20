@@ -118,8 +118,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Sandstorm",
     description=(
-        "Run the Sandstorm company agent in an isolated E2B sandbox, stream results "
-        "over SSE, and inspect or stop work. Connect Slack for cited company knowledge."
+        "Run your own AI assistant in Slack. Start tasks in isolated E2B sandboxes, "
+        "stream results over SSE, and inspect or stop work."
     ),
     version=__version__,
     lifespan=lifespan,

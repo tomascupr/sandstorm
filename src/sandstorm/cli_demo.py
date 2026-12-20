@@ -42,7 +42,7 @@ def demo(prompt_only: bool) -> None:
         click.echo(prompt)
         return
 
-    click.echo("Sandstorm  /  Offline demo\n")
+    click.echo("Sandstorm  /  Offline demo  /  Fictional Slack conversation\n")
     click.secho("1. A team shares a decision in Slack", bold=True)
     display = re.sub(r"<(https?://[^|>]+)\|([^>]+)>", r"\2 (\1)", text)
     click.echo(textwrap.fill(display, width=76))

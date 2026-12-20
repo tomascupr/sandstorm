@@ -33,6 +33,7 @@ def test_demo_ignores_local_configuration_and_does_not_create_state(offline, tmp
     result = offline.invoke(cli, ["demo"])
     assert result.exit_code == 0, result.output
     assert "private" not in result.output
+    assert "Fictional Slack conversation" in result.output
     assert "North depot" in result.output and "lockers" in result.output
     assert "company brain" in result.output and ":clipboard:" in result.output
     assert "Skill, Read, Write" in result.output and "ds demo --prompt" in result.output

@@ -2,9 +2,10 @@ _metadata:
   major_version: 1
 display_information:
   name: Sandstorm
-  description: A company agent for Slack. Find decisions, analyze files and turn plans into work.
+  description: An AI assistant your team runs. Research, compare files and schedule work in Slack.
   long_description: >-
-    Sandstorm helps your team research questions, analyze files and execute approved work.
+    Your team runs Sandstorm and chooses its tools. Research a question, compare files
+    or use /routine to schedule a task. Connect personal apps for private reads when enabled.
     In public channels it joins, it learns topic labels and source links for decisions,
     owners and processes. Use /brain to review, correct or forget them.
     It uses keyword and semantic search on public messages you can access.
@@ -20,7 +21,7 @@ features:
     messages_tab_read_only_enabled: false
     agent_tasks_enabled: true
   agent_view:
-    agent_description: "Ask what your team decided, analyze a file or turn a discussion into a plan. Check the sources, follow progress and continue in this thread."
+    agent_description: "Compare files, research a decision or schedule a follow-up. Watch progress in the thread. Open Home to manage your routines and see which apps you can connect."
   slash_commands:
     - command: /my-apps
       description: Connect and manage your personal accounts for read-only DM requests

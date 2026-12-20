@@ -6,6 +6,14 @@ All notable changes to Sandstorm will be documented in this file.
 
 ### Slack and company knowledge
 
+- [Schedule tasks and reminders](docs/routines.md) from Slack. Confirm the
+  destination, run now, pause, resume or delete from `/routine` or Home.
+- [Connect your own apps](docs/personal-apps.md) for private read-only requests.
+  The optional Composio integration starts with Linear, Notion, Gmail, Calendar,
+  Drive, Sheets and Docs. [Update your manifest](docs/slack.md#upgrade-an-existing-slack-app)
+  for `/routine` and `/my-apps`.
+- [Compare two sample quotes](examples/price-check/README.md) in Slack or the CLI.
+
 - Ask about a decision, follow its Slack sources, then request a private plan or
   progress check. Try the [launch example](examples/company-agent/README.md)
   offline with `ds demo`.

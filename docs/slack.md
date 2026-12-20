@@ -1,17 +1,19 @@
-# Give your team a company agent in Slack
+# Run your own AI assistant in Slack
 
-Start with one internal test channel. Invite Sandstorm, post a decision as a
-person, then ask for the source and next steps. The [locker pilot](../examples/company-agent/README.md)
-includes a file-producing workflow you can use without giving the agent access to any business system.
+Start in a DM with a task you can verify. The [sample supplier quotes](../examples/price-check/README.md)
+let you test file handling without connecting a business system. Then invite
+Sandstorm to one internal test channel and see how it handles shared work.
 
 ## Try it in Slack
 
 | What you want | What to do |
 | --- | --- |
-| Find a decision | In Messages, ask **What did we decide about pickup lockers?** Follow the numbered Slack links. |
+| Work on files | Attach both quotes and ask **Compare these by SKU. What’s the monthly impact? Return a CSV of the changed prices.** |
+| Schedule a follow-up | Try `/routine remind me in 30 minutes to check the revised quote`. Review the preview before saving. Manage [routines](routines.md) from Home. |
+| Look up a personal account | With [personal apps](personal-apps.md) enabled, run `/my-apps`, connect Linear and DM **My Linear: Which issues are due this week?** |
+| Find a decision | Ask **What did we decide about returns?** Follow the numbered Slack links. For a worked example use the [fictional locker pilot](../examples/company-agent/README.md). |
 | See what Sandstorm learned | Open **Home → Browse knowledge** or run `/brain lockers`. Results are private. |
 | Check a launch | Choose **DM me a plan** or **DM me a progress check** on a decision. Add a human update in the source thread and run the check again. |
-| Work on a file | Attach a spreadsheet and say **@Sandstorm Compare the depots and return a CSV of the exceptions.** Outputs go to the thread. |
 | Limit a question to this conversation | Start with `Thread only:`. This skips proactive Slack lookup. Ordinary tools and applicable [preferences](memory.md) remain available. |
 | Search public messages explicitly | Send `Search Slack: pickup lockers`. In a channel, wider matches go only to you. Ask in a DM to combine them. |
 | Stop work | Use Slack's **Stop** in the thread. `/cancel` targets your latest active request here. **Home** shows your work and a Stop control. |
@@ -65,7 +67,7 @@ ds slack start
 The check calls Slack and compares granted scopes and transport settings. It cannot
 confirm that Slack will deliver each event or that every feature is enabled on your plan.
 Keep the process running. In Slack, invite **@Sandstorm** to the test channel.
-The first live task can incur model and sandbox charges.
+The first live agent task can incur model and sandbox charges.
 
 ## Upgrade an existing Slack app
 
@@ -74,6 +76,7 @@ is one-way. Slack has [announced the transition from assistant messaging](https:
 Sandstorm still handles legacy assistant start and context events during migration.
 
 1. Save your existing app configuration. Generate the manifest for your chosen transport and features.
+   Include the new `/routine` and `/my-apps` commands and enable interactivity.
 2. Compare the app name, command names, scopes, interactivity URL and subscriptions. Keep
    deployment-specific settings. Use `agent_view`, enable the [Tasks tab](https://docs.slack.dev/changelog/2026/11/18/agent-tasks-tab/)
    and leave static prompts empty. Slack rejects [dynamic prompts](https://docs.slack.dev/reference/methods/assistant.threads.setSuggestedPrompts/)

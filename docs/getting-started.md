@@ -1,12 +1,14 @@
 # Your first Sandstorm task
 
-Follow a launch decision from a Slack message to a checklist you can share.
-You can [preview the result](../examples/company-agent/rollout-check.md)
-and run the demo without an account. Live tasks use E2B and a model provider.
+Set up your own assistant for research, files and operations. You can try
+the demo without an account or [start a project](#start-a-project) and
+[compare two sample quotes](../examples/price-check/README.md).
+Live agent tasks use E2B and a model provider.
 If you already have a project, [skip to Slack setup](#connect-a-slack-test-workspace).
 
 ## Try a decision from Slack
 
+This example uses a fictional Slack thread about a pickup locker pilot.
 From the root of this checkout, use [uv](https://docs.astral.sh/uv/) and
 Python 3.11 or newer. The first run installs the locked dependencies.
 
