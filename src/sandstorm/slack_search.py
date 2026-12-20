@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+from .slack_blocks import button, excerpt, section
+from .slack_people import display_names, expand_mentions
+
 logger = logging.getLogger(__name__)
 _EXPLICIT = re.compile(r"^search\s+slack(?:\s*:\s*|\s+for\s+|$)", re.I)
 _QUESTION = re.compile(
@@ -91,6 +94,7 @@ class Evidence:
     fact_id: str | None = None
     corrected: bool = False
     thread_ts: str | None = None
+    author_id: str | None = field(default=None, repr=False)
 
     @property
     def date(self) -> str:
@@ -106,15 +110,24 @@ class Evidence:
         return label
 
 
-def references(sources: list[Evidence]) -> str:
+async def _attributed(client, sources: list[Evidence]) -> list[tuple[Evidence, str, str]]:
+    # Keep the originals unchanged for the final source check.
+    names = await display_names(client, ((s.author_id, s.content) for s in sources))
+    return [
+        (s, names.get(s.author_id or "", ""), expand_mentions(s.content, names)[:1500])
+        for s in sources
+    ]
+
+
+async def references(client, sources: list[Evidence]) -> str:
     """Send only bounded excerpts with numbered references over transient stdin."""
-    return json.dumps(
-        [
-            {"id": i, "source": item.label, "content": item.content[:1500]}
-            for i, item in enumerate(sources, 1)
-        ],
-        ensure_ascii=False,
-    )
+    data = []
+    for i, (item, author, content) in enumerate(await _attributed(client, sources), 1):
+        reference = {"id": i, "source": item.label, "content": content}
+        if author:
+            reference["author"] = author
+        data.append(reference)
+    return json.dumps(data, ensure_ascii=False)
 
 
 def citation_block(sources: list[Evidence]) -> dict:
@@ -127,23 +140,14 @@ def citation_block(sources: list[Evidence]) -> dict:
     }
 
 
-def source_blocks(sources: list[Evidence]) -> list[dict]:
+async def source_blocks(client, sources: list[Evidence]) -> list[dict]:
     blocks = []
-    for i, item in enumerate(sources, 1):
-        content = " ".join(item.content.split())
-        excerpt = content if len(content) <= 420 else content[:417] + "..."
-        blocks.append(
-            {
-                "type": "section",
-                "text": {"type": "plain_text", "text": f"{item.label}\n{excerpt}"},
-                "accessory": {
-                    "type": "button",
-                    "action_id": "sandstorm_open_source",
-                    "text": {"type": "plain_text", "text": f"Source {i}"},
-                    "url": item.url,
-                },
-            }
-        )
+    for i, (item, author, text) in enumerate(await _attributed(client, sources), 1):
+        label = f"{item.label} · {author}" if author else item.label
+        content = excerpt(" ".join(text.split()), 420)
+        link = button(f"Source {i}", "sandstorm_open_source", str(i))
+        link["url"] = item.url
+        blocks.append(section(f"{label}\n{content}", accessory=link))
     return blocks
 
 
@@ -151,9 +155,9 @@ async def private_sources(
     client, event: dict, sources: list[Evidence], text: str, *, only_reply: bool = True
 ) -> None:
     """Slack hides ephemeral replies to parent messages without a thread. Use the channel."""
-    blocks = source_blocks(sources)
+    blocks = await source_blocks(client, sources)
     if blocks:
-        blocks.insert(0, {"type": "section", "text": {"type": "plain_text", "text": text}})
+        blocks.insert(0, section(text))
     try:
         await client.chat_postEphemeral(
             channel=event["channel"], user=event["user"], text=text, blocks=blocks or None
@@ -214,7 +218,11 @@ async def live_search(
                 continue
             url = source_url(message.get("permalink") or "", channel, ts)
             if url:
-                sources.append(Evidence(channel, ts, url, content[:1500]))
+                sources.append(
+                    Evidence(
+                        channel, ts, url, content[:1500], author_id=message.get("author_user_id")
+                    )
+                )
         return sources, ""
     except Exception:
         # Slack errors can contain private payloads. Never include a response in logs.

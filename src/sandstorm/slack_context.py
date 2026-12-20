@@ -12,6 +12,7 @@ from .memory import Memory, memory_store
 from .models import QueryRequest
 from .slack_access import full_member
 from .slack_files import _download_thread_files
+from .slack_people import display_names, expand_mentions
 
 logger = logging.getLogger(__name__)
 
@@ -96,28 +97,11 @@ async def _fetch_thread_messages(
 
 
 async def _resolve_user_names(client, messages: list[dict], bot_user_id: str) -> dict[str, str]:
-    """Resolve Slack user IDs to display names.
-
-    Returns {uid: display_name} mapping. Falls back to uid on API error.
-    Uses asyncio.gather() to resolve all users concurrently.
-    """
-    uids = {
-        msg.get("user", "")
-        for msg in messages
-        if msg.get("user") and msg.get("user") != bot_user_id
-    }
-
-    async def _resolve(uid: str) -> tuple[str, str]:
-        try:
-            resp = await client.users_info(user=uid)
-            profile = resp.get("user", {}).get("profile", {})
-            return uid, profile.get("display_name") or profile.get("real_name") or uid
-        except Exception:
-            logger.warning("Failed to resolve user name for %s", uid)
-            return uid, uid
-
-    results = await asyncio.gather(*(_resolve(uid) for uid in sorted(uids)[:20]))
-    return dict(results)
+    return await display_names(
+        client,
+        ((msg.get("user"), (msg.get("text") or "")[:4000]) for msg in messages),
+        exclude=bot_user_id,
+    )
 
 
 def _gather_thread_context(
@@ -136,7 +120,7 @@ def _gather_thread_context(
     lines: list[str] = []
     for msg in messages:
         user = msg.get("user", "unknown")
-        text = (msg.get("text") or "").strip()[:4000]
+        text = expand_mentions((msg.get("text") or "").strip()[:4000], user_names or {})[:4000]
 
         # Include bot's own messages for conversational continuity
         if user == bot_user_id:

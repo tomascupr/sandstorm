@@ -90,7 +90,7 @@ async def _browse(brain: SlackBrain, client, user: dict, query: str) -> list[dic
     sources = await brain.verified(client, team, facts)
     by_id = {fact.id: fact for fact in facts}
     blocks = []
-    for source, block in zip(sources, source_blocks(sources), strict=True):
+    for source, block in zip(sources, await source_blocks(client, sources), strict=True):
         if not source.fact_id:
             continue
         fact = by_id[source.fact_id]
@@ -275,7 +275,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
                             await _update(
                                 client,
                                 target,
-                                _form(_CORRECT, source_blocks(sources), value=value),
+                                _form(_CORRECT, await source_blocks(client, sources), value=value),
                             )
                             return
                     else:

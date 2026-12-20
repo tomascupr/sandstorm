@@ -193,6 +193,7 @@ class SlackBrain:
                 fact.id,
                 bool(fact.corrected_by),
                 thread_ts=message.get("thread_ts") or ts,
+                author_id=fact.corrected_by or fact.author_id,
             )
         except Exception as exc:
             if (getattr(exc, "response", None) or {}).get("error") == "message_not_found":
@@ -310,7 +311,9 @@ class SlackBrain:
         url = source_url(permalink.get("permalink", ""), channel, ts)
         if not url:
             return None
-        return Evidence(channel, ts, url, message["text"].strip()[:1500], "update")
+        return Evidence(
+            channel, ts, url, message["text"].strip()[:1500], "update", author_id=message["user"]
+        )
 
     async def _decision_sources(
         self, client, team: str, event: dict, decision: DecisionRequest

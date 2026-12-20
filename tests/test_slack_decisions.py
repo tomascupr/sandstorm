@@ -110,6 +110,18 @@ def test_private_buttons_and_progress_check(w, decision):
     assert not w.api("assistant.search.context")
 
 
+def test_progress_check_can_attribute_a_first_person_update(w, decision):
+    w.responses["users.info"] = lambda p: {
+        "user": member(p["user"], profile={"display_name": "Emma" if p["user"] == "U4" else ""})
+    }
+    w.responses["conversations.replies"] = {"messages": [reply("I have the permits.")]}
+    w.send(message(f"Check {decision.id}", ts="1720002000.000001"), event_id="check")
+    _, update = json.loads(w.runs[0][2]["transient_context"])
+    assert update["author"] == "Emma" and update["content"] == "I have the permits."
+    assert w.store.list()[0]["status"] == "completed"
+    assert "Emma" not in w.store._path.read_text()
+
+
 def test_plan_only_visible_in_source_or_dm_and_follows_corrections(w, decision):
     prompt = f"Plan {decision.id}"
     w.send(message(prompt, channel="C2"), event_id="other")

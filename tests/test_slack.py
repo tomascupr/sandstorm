@@ -789,6 +789,17 @@ class TestResolveUserNames:
         assert "BBOT" not in result
         assert "U001" in result
 
+    def test_bounds_and_deduplicates_visible_authors_and_mentions(self):
+        client = AsyncMock()
+        client.users_info.return_value = {"user": {"profile": {"display_name": "A <@U2>\nx"}}}
+        mentions = " ".join(f"<@U{i}>" for i in range(40))
+        messages = [{"user": "U1", "text": f"{mentions} <@U18|alias> <@U19>"}]
+        names = asyncio.run(_resolve_user_names(client, messages, "U19"))
+        assert len(names) == client.users_info.await_count == 20
+        assert "U19" not in names and names["U1"] == "A U2 x"
+        text = _gather_thread_context(messages, "U19", user_names=names)
+        assert "<@" not in text and "alias" not in text
+
     def test_resolves_multiple_users_concurrently(self):
         """All users_info calls are made (verifies gather fans out)."""
         client = AsyncMock()

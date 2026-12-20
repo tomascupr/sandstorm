@@ -127,6 +127,43 @@ def test_natural_question_gets_transient_cited_context_from_this_event(w):
     assert "transient_context" not in w.runs[-1][2]
 
 
+def test_owner_mentions_are_readable_in_the_browser_and_transient_answer_only(w):
+    names = {"U2": "Morgan", "U3": "Alice"}
+    w.responses["users.info"] = lambda p: {
+        "user": member(p["user"], profile={"display_name": names.get(p["user"])})
+    }
+    source = evidence(text="<@U3> owns Atlas rollout.")
+    w.responses["reactions.get"] = {"channel": "C1", "message": source}
+    w.send(source)
+    view = command(w, "Atlas")
+    assert "Alice owns Atlas rollout" in str(view) and "Morgan" in str(view)
+    w.send(message("Who owns Atlas?", ts="1720002000.000001"), event_id="Ev2")
+    [item] = json.loads(w.runs[0][2]["transient_context"])
+    assert item["author"] == "Morgan" and item["content"] == "Alice owns Atlas rollout."
+    assert w.store.list()[0]["status"] == "completed"
+    for path in (w.store._path, Path(".sandstorm/brain.sqlite3")):
+        data = path.read_bytes()
+        assert b"Alice" not in data and b"Morgan" not in data
+
+
+def test_live_search_names_use_real_profiles_only_and_skip_hidden_messages(w):
+    w.responses["users.info"] = lambda p: {
+        "user": member(p["user"], profile={"display_name": "Drew" if p["user"] == "U2" else "Pat"})
+    }
+    w.responses["assistant.search.context"] = {
+        "results": {
+            "messages": [
+                hit(author_user_id="U2", content="I will help <@U3|untrusted> and <@U3>."),
+                hit(team_id="T2", content="Ask <@U4>", author_user_id="U5"),
+            ]
+        }
+    }
+    w.send(ask(action_token="request-token"))
+    [item] = json.loads(w.runs[0][2]["transient_context"])
+    assert item["author"] == "Drew" and item["content"] == "I will help Pat and Pat."
+    assert sorted(p["user"] for p in w.api("users.info")) == ["U2", "U3"]
+
+
 def test_channel_exposes_only_its_own_sources_and_wider_matches_are_private(w):
     outside = hit(channel_id="C2", permalink=link("C2", evidence()["ts"]), content="Wider source")
     w.responses["assistant.search.context"] = {"results": {"messages": [outside, hit()]}}

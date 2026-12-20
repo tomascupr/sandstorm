@@ -132,7 +132,7 @@ async def _stream_to_slack(
     controls: dict = {}
     try:
         if sources:
-            controls["transient_context"] = references(sources)
+            controls["transient_context"] = await references(client, sources)
         elif approvals and approvals.rules:
             if not workspace_id or not request.user_id:
                 raise ValueError("Missing requester for tool approvals")
