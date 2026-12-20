@@ -341,6 +341,28 @@ def test_message_prompts_and_home_are_separate(workspace):
     assert w.api("views.publish")[0]["user_id"] == "U1"
 
 
+def test_suggest_search_only_for_the_channel_open_right_now(workspace, monkeypatch):
+    w = workspace
+    event = {"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": "messages"}
+    entity = {"type": "slack#/types/channel_id", "value": "C123"}
+    w.send({**event, "context": {"entities": [entity]}})
+    w.send(event, event_id="Ev2")
+    monkeypatch.setenv("SANDSTORM_SLACK_SEARCH", "0")
+    w.send(event, event_id="Ev3")
+    channel, generic, disabled = w.api("assistant.threads.setSuggestedPrompts")
+    assert len(channel["prompts"]) == 4
+    assert "in:<#C123>" in channel["prompts"][0]["message"]
+    assert generic["prompts"][0]["title"] == "Search Slack" and "C123" not in str(generic)
+    assert disabled["prompts"] == channel["prompts"][1:]
+
+
+def test_stale_installation_with_static_prompts_does_not_break_messages(workspace, caplog):
+    workspace.responses["assistant.threads.setSuggestedPrompts"] = RuntimeError("unsupported")
+    workspace.send({"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": "messages"})
+    assert "Could not set Slack suggestions" in caplog.text
+    assert not workspace.api("chat.postMessage")
+
+
 def test_broken_stream_falls_back_without_rerunning(workspace):
     w = workspace
     w.responses["chat.startStream"] = RuntimeError("no streaming")

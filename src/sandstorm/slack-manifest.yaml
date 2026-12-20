@@ -21,13 +21,6 @@ features:
     agent_tasks_enabled: true
   agent_view:
     agent_description: "Ask what your team decided, analyze a file or turn a discussion into a plan. Check the sources, follow progress and continue in this thread."
-    suggested_prompts:
-      - title: Analyze a spreadsheet
-        message: "Find the biggest changes and outliers in the attached spreadsheet. Show how you checked the numbers."
-      - title: Compare options
-        message: "Ask what I'm deciding, then compare the options with sources and recommend one."
-      - title: Build a rollout plan
-        message: "Help me turn a decision into a rollout plan with owners and checkpoints. Ask me what we decided first."
   slash_commands:
     - command: /brain
       description: Review decisions, owners and processes, or correct and forget entries

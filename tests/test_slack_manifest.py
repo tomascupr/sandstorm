@@ -38,7 +38,7 @@ def test_print_manifest(http, brain, search):
     assert features["app_home"]["messages_tab_enabled"]
     assert not features["app_home"]["messages_tab_read_only_enabled"]
     assert "assistant_view" not in features
-    assert len(features["agent_view"]["suggested_prompts"]) <= 4
+    assert "suggested_prompts" not in features["agent_view"]
     assert len(features["agent_view"]["agent_description"]) <= 300
     assert 175 <= len(config["display_information"]["long_description"]) <= 4000
     assert {"app_context_changed", "agent_session_stopped", "app_mention", "message.im"} <= set(

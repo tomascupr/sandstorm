@@ -27,7 +27,6 @@ from .slack_brain_ui import register_brain, review_notice
 from .slack_commands import register_commands
 from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
-from .slack_manifest import load_manifest
 from .slack_search import (
     Evidence,
     citation_block,
@@ -432,7 +431,6 @@ def create_slack_app(
     )
     agent = SlackAgent()
     seen: dict[str, float] = {}
-    suggestions = load_manifest()["features"]["agent_view"]["suggested_prompts"]
 
     def already_seen(event_id: str) -> bool:
         now = time.monotonic()
@@ -535,7 +533,24 @@ def create_slack_app(
     async def suggest(client, channel: str, *, thread_ts: str | None = None, entities=()):
         if not channel:
             return
-        prompts = list(suggestions)
+        # Slack rejects runtime suggestions when agent_view defines static prompts.
+        prompts = [
+            {
+                "title": "Analyze a spreadsheet",
+                "message": "Analyze a spreadsheet for changes and outliers. Ask me for the file "
+                "if it's missing, then show how you checked the numbers.",
+            },
+            {
+                "title": "Compare options",
+                "message": "Compare two options with sources and recommend one. "
+                "Ask me what I'm deciding first.",
+            },
+            {
+                "title": "Build a rollout plan",
+                "message": "Build a rollout plan with owners and checkpoints. "
+                "Ask me what we decided first.",
+            },
+        ]
         if search_enabled():
             channel_id = next(
                 (
@@ -557,9 +572,14 @@ def create_slack_app(
                     ),
                 },
             )
-        await client.assistant_threads_setSuggestedPrompts(
-            channel_id=channel, prompts=prompts, **({"thread_ts": thread_ts} if thread_ts else {})
-        )
+        try:
+            await client.assistant_threads_setSuggestedPrompts(
+                channel_id=channel,
+                prompts=prompts,
+                **({"thread_ts": thread_ts} if thread_ts else {}),
+            )
+        except Exception as exc:
+            logger.warning("Could not set Slack suggestions (%s)", type(exc).__name__)
 
     # Keep old installations usable during the one-way agent_view migration.
     @app.event(re.compile(r"^assistant_thread_(started|context_changed)$"))
