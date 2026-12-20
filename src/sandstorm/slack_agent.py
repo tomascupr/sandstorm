@@ -44,17 +44,28 @@ def _session_title(prompt: str) -> str:
     return " ".join(title.split())[:100] or "Sandstorm"
 
 
-def _failure_notice(run_id: str, error: str) -> str:
-    if error == "cancelled by user":
-        return "Stopped this run."
-    reason = {
-        "error_max_turns": "I reached the turn limit.",
-        "error_max_budget_usd": "I reached the spending limit.",
-        "error_max_structured_output_retries": "I couldn't format a valid result.",
-        "Agent stopped without a result": "The agent stopped before returning a result.",
-        "source_changed": "I couldn't reverify the sources. Ask again for the latest information.",
-    }.get(error, "I couldn't finish this task.")
-    return f"{reason} Check the run log for {run_id} before trying again."
+_FAILURES = {
+    "error_max_turns": "I reached the turn limit.",
+    "error_max_budget_usd": "I reached the spending limit.",
+    "error_max_structured_output_retries": "I couldn't format a valid result.",
+    "Agent stopped without a result": "The agent stopped before returning a result.",
+    "Agent execution failed": "I couldn't finish this task.",
+    "Worker stopped": "Sandstorm stopped while processing this task.",
+    "cancelled by user": "Stopped this run.",
+    "source_changed": "I couldn't verify the sources again. Ask again for the latest information.",
+}
+
+
+def _failure_notice(run_id: str, error: str, *, read_only: bool) -> str:
+    reason = _FAILURES[error]
+    if error in {"source_changed", "cancelled by user"}:
+        return reason
+    advice = (
+        "Try asking a shorter question."
+        if read_only
+        else "Check which actions finished before retrying."
+    )
+    return f"{reason} {advice} Run ID {run_id}."
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
@@ -213,7 +224,30 @@ class SlackAgent:
             ),
         }
 
-    async def _run(self, client, turn: _Turn, task: _Task, active: ActiveRun) -> RunOutcome:
+    async def _verified(
+        self, client, turn: _Turn, sources: list[Evidence], cancelled: asyncio.Event
+    ) -> bool:
+        """Check again immediately before posting, including after sandbox cleanup."""
+        try:
+            async with asyncio.timeout(12):
+                check = asyncio.create_task(
+                    self.brain.still_visible(
+                        client,
+                        turn.workspace,
+                        turn.user,
+                        sources,
+                        event=turn.event,
+                        prompt=turn.prompt,
+                    )
+                )
+                return await cancellation.wait_unless_cancelled(check, cancelled) is True
+        except Exception as exc:
+            logger.warning("Slack sources could not be verified (%s)", type(exc).__name__)
+            return False
+
+    async def _run(
+        self, client, turn: _Turn, task: _Task, active: ActiveRun, cancelled: asyncio.Event
+    ) -> RunOutcome:
         """Drain all agent events, including files and cleanup after the SDK result."""
         run_id = active.run_id
         request, sources, notices = task.request, task.sources, task.notices
@@ -230,6 +264,7 @@ class SlackAgent:
         outcome = RunOutcome(model=request.model)
         sandbox_ids: list[str] = []
         uploaded = 0
+        pending = None
         try:
             controls = await self._controls(client, turn, task, run_id)
             async for line in run_agent_in_sandbox(
@@ -242,25 +277,12 @@ class SlackAgent:
                 **controls,
             ):
                 event = outcome.consume(line)
-                if cancellation.is_cancelled(run_id) or outcome.error:
+                if cancelled.is_set() or outcome.error:
                     continue
                 if sources:
-                    # Only release the final synthesis. Its sources may have changed mid-run.
-                    if event.get("type") != "result":
-                        continue
-                    async with asyncio.timeout(12):
-                        if not await self.brain.still_visible(
-                            client,
-                            turn.workspace,
-                            turn.user,
-                            sources,
-                            event=turn.event,
-                            prompt=turn.prompt,
-                        ):
-                            outcome.error = "source_changed"
-                            continue
-                    if not cancellation.is_cancelled(run_id):
-                        await output.consume(event)
+                    # A result can be followed by a transport or cleanup failure.
+                    if event.get("type") == "result":
+                        pending = event
                 elif event.get("type") == "file" and event.get("data"):
                     try:
                         name = event.get("name") or "file"
@@ -279,16 +301,24 @@ class SlackAgent:
                     notices.append("The previous sandbox expired. I started a new one.")
                 else:
                     await output.consume(event)
+            if pending and not outcome.terminal_error and not cancelled.is_set():
+                if await self._verified(client, turn, sources, cancelled):
+                    await output.consume(pending)
+                else:
+                    outcome.error = "source_changed"
         except asyncio.CancelledError:
             outcome.error = "Worker stopped"
             raise
         except Exception as exc:
             # Never echo an SDK error, tool payload or validation dump to a channel.
             logger.error("[%s] Slack agent execution failed (%s)", run_id, type(exc).__name__)
-            outcome.error = type(exc).__name__
+            outcome.error = "Agent execution failed"
         finally:
-            if cancellation.is_cancelled(run_id):
+            if cancelled.is_set():
                 outcome.error = "cancelled by user"
+            elif outcome.error and outcome.error not in _FAILURES:
+                # Provider errors can contain private prompts, evidence or tool input.
+                outcome.error = "Agent execution failed"
             duration = outcome.finish(
                 store.run_store,
                 run_id,
@@ -297,7 +327,7 @@ class SlackAgent:
 
         blocks = None
         if outcome.error:
-            notices = [_failure_notice(run_id, outcome.error)]
+            notices = [_failure_notice(run_id, outcome.error, read_only=bool(sources))]
         else:
             if not output.has_text:
                 notices.insert(0, "Files attached." if uploaded else "No text or files returned.")
@@ -368,7 +398,7 @@ class SlackAgent:
                 with telemetry.get_tracer().start_as_current_span(
                     "slack.turn", attributes={"sandstorm.request_id": run_id}
                 ) as span:
-                    result = await self._run(client, turn, task, active)
+                    result = await self._run(client, turn, task, active, cancelled)
                     if result.error:
                         telemetry.set_span_error(span, RuntimeError("Slack agent run failed"))
             except Exception as exc:
@@ -378,7 +408,7 @@ class SlackAgent:
                 if not cancelled.is_set():
                     await client.chat_postMessage(
                         **thread,
-                        text=f"I couldn't process this request. Check the bot logs for {run_id}.",
+                        text=f"I couldn't finish. Give the app owner run ID {run_id}.",
                     )
             finally:
                 cancellation.unregister_run(run_id)

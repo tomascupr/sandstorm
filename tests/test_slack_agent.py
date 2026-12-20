@@ -533,8 +533,10 @@ def test_error_on_reused_sandbox_never_replays_or_leaks(workspace):
     w.send(message("More", ts="109.123", thread_ts="100.001"), event_id="Ev2")
     assert len(w.runs) == 2
     assert w.runs[-1][2]["sandbox_id"] == "sandbox-1"
-    assert w.store.list()[0]["status"] == "error"
-    assert "secret provider detail" not in str(w.calls)
+    failed = w.store.list()[0]
+    assert failed["status"] == "error" and failed["error"] == "Agent execution failed"
+    assert "secret provider detail" not in str(w.calls) + w.store._path.read_text()
+    assert failed["id"] in str(w.chunks()) and "before retrying" in str(w.chunks())
     assert w.api("agents.sessions.setStatus")[-1]["status"] == "active"
 
 

@@ -12,7 +12,7 @@ from slack_bolt.context.respond.async_respond import AsyncRespond  # noqa: E402
 from slack_bolt.request.async_request import AsyncBoltRequest  # noqa: E402
 from slack_sdk.web.async_client import AsyncWebClient  # noqa: E402
 
-from sandstorm import slack, slack_brain  # noqa: E402
+from sandstorm import cancellation, slack, slack_brain  # noqa: E402
 from sandstorm.brain import BrainStore  # noqa: E402
 from sandstorm.slack_brain import SlackBrain  # noqa: E402
 from sandstorm.slack_search import search_intent  # noqa: E402
@@ -378,19 +378,79 @@ def test_revalidate_live_message_before_recall(w, invalid):
     assert "transient_context" not in w.runs[-1][2]
 
 
-def test_edit_while_synthesis_is_running_withholds_the_answer(w, monkeypatch):
+@pytest.mark.parametrize("phase", ["inference", "cleanup"])
+def test_visibility_change_withholds_the_answer(w, monkeypatch, phase):
     w.send(evidence())
 
     async def delayed(request, run_id, **kwargs):
         assert "Friday" in kwargs["transient_context"]
-        w.responses["conversations.info"] = {"channel": public(is_private=True)}
+        if phase == "inference":
+            w.responses["conversations.info"] = {"channel": public(is_private=True)}
         yield json.dumps({**SUCCESS, "result": "This must never be shown"})
+        if phase == "cleanup":
+            w.responses["conversations.info"] = {"channel": public(is_private=True)}
 
     monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", delayed)
     w.send(ask(), event_id="Ev2")
     assert "never be shown" not in str(w.calls)
+    assert hit()["permalink"] not in str(w.calls)
+    assert "Ask again" in str(w.chunks())
     assert w.store.list()[0]["error"] == "source_changed"
     assert not BrainStore().search("T1", "")
+
+
+@pytest.mark.parametrize("failure", ["error", "exception", "cancelled"])
+def test_failure_after_synthesis_never_releases_content(w, monkeypatch, failure):
+    w.responses["assistant.search.context"] = {"results": {"messages": [hit()]}}
+
+    async def fail_after_result(request, run_id, **kwargs):
+        yield json.dumps({**SUCCESS, "result": "Withhold this answer"})
+        if failure == "error":
+            yield json.dumps({"type": "error", "error": "Provider echoed private evidence"})
+        elif failure == "cancelled":
+            cancellation.request_cancellation(run_id)
+        else:
+            raise RuntimeError("Provider echoed private evidence")
+
+    monkeypatch.setattr("sandstorm.slack_agent.run_agent_in_sandbox", fail_after_result)
+    w.send(ask(action_token="request-token"))
+    assert "Withhold this answer" not in str(w.calls)
+    assert hit()["permalink"] not in str(w.calls)
+    assert "private evidence" not in str(w.calls) + w.store._path.read_text()
+    assert len(w.api("assistant.search.context")) == 1
+    assert w.store.list()[0]["status"] == "error"
+
+
+def test_unavailable_final_source_check_explains_how_to_retry(w, monkeypatch):
+    w.send(evidence())
+    monkeypatch.setattr(SlackBrain, "still_visible", AsyncMock(side_effect=TimeoutError))
+    w.send(ask(), event_id="Ev2")
+    assert "Here is the decision" not in str(w.calls)
+    assert "Ask again" in str(w.chunks())
+    assert w.store.list()[0]["error"] == "source_changed"
+
+
+def test_stop_interrupts_the_final_source_check(w, monkeypatch):
+    w.send(evidence())
+    stopped = asyncio.Event()
+
+    async def hold_check(*args, **kwargs):
+        try:
+            cancellation.request_cancellation(w.runs[0][1])
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def check():
+        async with asyncio.timeout(2):
+            await w.dispatch(ask(), event_id="Ev2")
+        assert stopped.is_set()
+
+    monkeypatch.setattr(SlackBrain, "still_visible", hold_check)
+    asyncio.run(check())
+    assert "Here is the decision" not in str(w.calls)
+    assert hit()["permalink"] not in str(w.calls)
+    assert w.store.list()[0]["error"] == "cancelled by user"
 
 
 def test_uninstall_purges_prior_knowledge_after_learning_is_disabled(w, monkeypatch):
