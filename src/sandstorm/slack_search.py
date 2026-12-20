@@ -147,14 +147,26 @@ def source_blocks(sources: list[Evidence]) -> list[dict]:
     return blocks
 
 
-async def private_sources(client, event: dict, sources: list[Evidence], text: str) -> None:
+async def private_sources(
+    client, event: dict, sources: list[Evidence], text: str, *, only_reply: bool = True
+) -> None:
     """Slack hides ephemeral replies to parent messages without a thread. Use the channel."""
     blocks = source_blocks(sources)
     if blocks:
         blocks.insert(0, {"type": "section", "text": {"type": "plain_text", "text": text}})
-    await client.chat_postEphemeral(
-        channel=event["channel"], user=event["user"], text=text, blocks=blocks or None
-    )
+    try:
+        await client.chat_postEphemeral(
+            channel=event["channel"], user=event["user"], text=text, blocks=blocks or None
+        )
+    except Exception:
+        logger.warning("Could not deliver a private Slack reply")
+        if only_reply:
+            # Never include the query, source count, reason or excerpts in a shared thread.
+            await client.chat_postMessage(
+                channel=event["channel"],
+                thread_ts=event.get("thread_ts") or event["ts"],
+                text="I couldn't send a private reply. Please try again in a DM.",
+            )
 
 
 async def live_search(

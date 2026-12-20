@@ -479,6 +479,28 @@ def test_only_wider_matches_do_not_start_public_synthesis(w):
     assert not w.api("chat.postMessage") and not w.runs
 
 
+@pytest.mark.parametrize("prompt", ["Search Slack: Atlas", "What did we decide about Atlas?"])
+def test_failed_private_delivery_only_reports_a_generic_error_in_the_thread(w, prompt):
+    w.responses["assistant.search.context"] = {"results": {"messages": [hit()]}}
+    w.responses["chat.postEphemeral"] = RuntimeError("sensitive error")
+    w.send(message(prompt, channel="C2", thread_ts="99.001", action_token="request-token"))
+    [reply] = w.api("chat.postMessage")
+    assert reply["channel"] == "C2" and reply["thread_ts"] == "99.001"
+    assert "private reply" in reply["text"]
+    assert all(value not in str(reply) for value in ("sensitive", "Atlas", "Friday", "C1"))
+    assert not w.runs
+
+
+def test_private_delivery_failure_does_not_interrupt_a_same_channel_answer(w):
+    outside = hit(channel_id="C2", permalink=link("C2", evidence()["ts"]), content="Wider")
+    w.responses["assistant.search.context"] = {"results": {"messages": [outside, hit()]}}
+    w.responses["chat.postEphemeral"] = RuntimeError()
+    w.send(ask(channel="C1", action_token="request-token"))
+    assert not w.api("chat.postMessage")
+    assert hit()["permalink"] in str(w.api("chat.stopStream"))
+    assert "Wider" not in w.runs[0][2]["transient_context"]
+
+
 def test_prior_thread_file_keeps_tools_unless_explicit_search(w, monkeypatch):
     prior = message("report", files=[{"name": "report.pdf"}])
     w.responses["conversations.replies"] = {"messages": [prior]}

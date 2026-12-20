@@ -428,21 +428,18 @@ class SlackBrain:
             if len(target) < MAX_SOURCES:
                 target.append(source)
         if personal:
-            try:
-                await private_sources(
-                    client,
-                    event,
-                    personal,
-                    "Related public messages, just for you. Ask in a DM to combine these sources.",
-                )
-            except Exception:
-                # Ephemeral delivery is best effort. Never fall back to a public response.
-                logger.warning("Could not deliver private source links")
+            await private_sources(
+                client,
+                event,
+                personal,
+                "Related public messages, just for you. Ask in a DM to combine these sources.",
+                only_reply=not visible,
+            )
+        elif explicit and not visible:
+            await private_sources(
+                client, event, [], reason or "I found no matching public messages."
+            )
         if not visible and (explicit or personal):
-            if not personal:
-                await private_sources(
-                    client, event, [], reason or "I found no matching public messages."
-                )
             return None
         return visible
 
