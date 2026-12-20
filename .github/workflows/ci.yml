@@ -67,6 +67,7 @@ jobs:
           uv pip install --python .venv/bin/python --no-deps dist/*.whl
           uv pip check --python .venv/bin/python
           .venv/bin/ds --help
+          .venv/bin/ds demo --prompt
           .venv/bin/python -I - <<'PY'
           from importlib.resources import files
           from importlib.util import find_spec
@@ -135,6 +136,7 @@ jobs:
             test ! -e sandstorm.json
             touch .sandstorm/write-test
             python -c "import ag_ui, anthropic, slack_bolt, sqlite3, opentelemetry.instrumentation.logging"
+            ds demo >/dev/null
             ds slack manifest >/dev/null
           '
           for _ in {1..30}; do
