@@ -1,7 +1,56 @@
+import os
+from collections import OrderedDict
+from contextlib import chdir
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+
+
+def pytest_configure(config):
+    """Keep local settings and data out of imports, including --collect-only."""
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    prefixes = (
+        "ANTHROPIC_",
+        "AWS_",
+        "AZURE_",
+        "CLAUDE_CODE_USE_",
+        "E2B_",
+        "GOOGLE_",
+        "LINEAR_",
+        "OPENROUTER_",
+        "OTEL_",
+        "SANDSTORM_",
+        "SLACK_",
+    )
+    for key in tuple(os.environ):
+        if key.startswith(prefixes) or key == "CORS_ORIGINS":
+            env.delenv(key)
+
+    # Importing the app reads .env and can compact or migrate the two stores.
+    # A fixture would run too late for test modules that import it at collection.
+    with TemporaryDirectory() as project, chdir(project):
+        import sandstorm.main  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def isolated_project(tmp_path, monkeypatch):
+    """Application modules hold aliases to these stores. Reset their contents in place."""
+    from sandstorm import config
+    from sandstorm.memory import memory_store
+    from sandstorm.store import run_store
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run_store, "_index", OrderedDict())
+    monkeypatch.setattr(run_store, "_older_active", {})
+    monkeypatch.setattr(memory_store, "_memories", OrderedDict())
+    monkeypatch.setattr(config, "_config_cache", None)
+    monkeypatch.setattr(config, "_env_mtime", 0.0)
+    monkeypatch.setattr(config, "_LOADED_DOTENV_VALUES", {})
+    with patch.dict(os.environ):
+        yield
 
 
 @pytest.fixture
