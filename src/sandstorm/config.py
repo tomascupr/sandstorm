@@ -379,7 +379,7 @@ def _build_agent_config(
         request.team_id,
         request.user_id,
         channel_id=request.channel_id,
-        scopes=request._memory_scopes,
+        selected=request._memories,
     )
     if memory_prefix:
         env_append = memory_prefix + env_append if env_append else memory_prefix

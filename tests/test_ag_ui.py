@@ -154,7 +154,7 @@ def test_typed_text_stream_restricts_input_and_output(api, calls):
     assert request_id != "run1" and not cancellation.is_registered(request_id)
     assert query.max_turns == 1 and query.include_partial_messages
     assert query.allowed_tools == query.allowed_skills == query.allowed_agents == []
-    assert query.allowed_mcp_servers == [] and query._memory_scopes == frozenset()
+    assert query.allowed_mcp_servers == [] and query._memories == ()
     assert query.resume is None and query.files is None and query.team_id is None
     assert query.model is None and "private" not in query.prompt
     assert json.loads(query.prompt.split("\n", 1)[1]) == [

@@ -24,7 +24,7 @@ from .slack_access import tenant_id
 from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
 from .slack_commands import register_commands
-from .slack_context import prepare_request
+from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
 from .slack_manifest import load_manifest
 from .slack_search import (
@@ -115,6 +115,7 @@ async def _stream_to_slack(
         thread_ts=thread_ts,
         slack_workspace_id=workspace_id,
         slack_shared=shared,
+        slack_memory_revision=memory_revision(request),
         config_snapshot=build_config_snapshot(
             {
                 "model": request.model,
@@ -306,7 +307,6 @@ class SlackAgent:
                         # The selected decision has its own verified context.
                         thread_ts=event["ts"] if decision else thread_ts,
                         model_override=self.models.get((tenant, channel, user_id)),
-                        shared=shared,
                         warnings=warnings,
                         read_files=not decision and (not explicit or bool(reaction)),
                     )
@@ -318,6 +318,11 @@ class SlackAgent:
                     ):
                         sources = await self.brain.lookup(
                             client, workspace, event, prompt, shared=shared
+                        )
+                    request._memories = ()
+                    if sources == []:
+                        request._memories = await select_memories(
+                            client, request, workspace, shared=shared
                         )
                     return (request, binary), sources
 
@@ -340,6 +345,7 @@ class SlackAgent:
                     prior.slack_workspace_id != workspace
                     or prior.slack_shared != shared
                     or prior.user_id != user_id
+                    or prior.slack_memory_revision != memory_revision(request)
                     or sources
                 ):
                     prior = None

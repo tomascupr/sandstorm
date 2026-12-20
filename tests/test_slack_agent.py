@@ -176,7 +176,7 @@ def test_channel_preserves_teammates_and_current_prompt_once(workspace):
     assert "<@UBOT>" not in request.prompt
     assert "Earlier context" in request.prompt
     assert "Earlier context" not in w.store._path.read_text()
-    assert request._memory_scopes == {"team", "channel"}
+    assert request._memories == ()
     payload = w.api("chat.startStream")[0]
     assert payload["recipient_team_id"] == "T1"
     assert payload["recipient_user_id"] == "U1"
@@ -323,7 +323,7 @@ def test_file_only_and_shared_channel_memory(workspace, monkeypatch):
         is_ext_shared_channel=True,
     )
     request, run_id, kwargs = workspace.runs[0]
-    assert request._memory_scopes == {"channel"}
+    assert request._memories == ()
     assert "report.pdf" in request.prompt
     assert kwargs["binary_files"] == {"report.pdf": b"pdf"}
     assert workspace.store.get(run_id).files_count == 1

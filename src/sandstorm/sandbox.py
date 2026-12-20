@@ -521,6 +521,7 @@ async def run_agent_in_sandbox(
                 "include_partial_messages": text_only,
             }
         )
+        request._memories = ()
     disk_skills = _load_skills_dir(config["skills_dir"]) if config.get("skills_dir") else {}
     if text_only:
         # No project instructions, channel context, or memory lookup. Only

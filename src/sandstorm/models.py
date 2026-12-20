@@ -2,8 +2,12 @@ import os
 import re
 from collections.abc import Mapping
 from posixpath import normpath
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from .memory import Memory
 
 # Shared pattern for validating skill and agent names
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -20,7 +24,8 @@ PROVIDER_TOGGLE_KEYS = (
 
 class QueryRequest(BaseModel):
     # Internal delivery context. These are never read from a public HTTP payload.
-    _memory_scopes: frozenset[str] | None = PrivateAttr(default=None)
+    # None requests the normal API lookup. An empty tuple explicitly disables it.
+    _memories: "tuple[Memory, ...] | None" = PrivateAttr(default=None)
     _channel_instructions: str = PrivateAttr(default="")
 
     model_config = ConfigDict(

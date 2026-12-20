@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 
 from .channels import channel_starter, resolve_channel_config
 from .config import load_sandstorm_config
+from .memory import Memory, memory_store
 from .models import QueryRequest
+from .slack_access import full_member
 from .slack_files import _download_thread_files
 
 logger = logging.getLogger(__name__)
@@ -157,6 +160,33 @@ def _gather_thread_context(
     return "\n".join(lines)
 
 
+async def select_memories(
+    client, request: QueryRequest, workspace: str, *, shared: bool
+) -> tuple[Memory, ...]:
+    """Resolve the audience once, before choosing whether a sandbox can resume."""
+    channel = request.channel_id or ""
+    if not workspace or not channel or not request.user_id or not request.team_id:
+        return ()
+    memories = memory_store.list(request.team_id, request.user_id, channel_id=channel)
+    scopes = {"channel"}
+    if not shared:
+        if channel.startswith("D"):
+            scopes.add("user")
+        if any(m.scope == "team" for m in memories) and await full_member(
+            client, workspace, request.user_id
+        ):
+            scopes.add("team")
+    return tuple(m for m in memories if m.scope in scopes and not m.deleted)
+
+
+def memory_revision(request: QueryRequest) -> str:
+    """Bind paused sessions to the exact set of saved preferences, without storing the text."""
+    # Keep the original IDs even if a forget happens while the sandbox is starting.
+    # Its next turn must never reuse the transcript with the old preference.
+    ids = "\0".join(m.id for m in request._memories or ())
+    return hashlib.sha256(ids.encode()).hexdigest()
+
+
 async def prepare_request(
     client,
     *,
@@ -167,7 +197,6 @@ async def prepare_request(
     bot_user_id: str,
     thread_ts: str,
     model_override: str | None,
-    shared: bool,
     warnings: list[str],
     read_files: bool = True,
 ) -> tuple[QueryRequest, dict[str, bytes]]:
@@ -226,8 +255,4 @@ async def prepare_request(
         tools = [t for t in profile["allowed_tools"] if tools is None or t in tools]
     if tools is not None:
         request.allowed_tools = list(tools)
-    if shared:
-        request._memory_scopes = frozenset({"channel"})
-    elif not channel.startswith("D"):
-        request._memory_scopes = frozenset({"team", "channel"})
     return request, binary_files

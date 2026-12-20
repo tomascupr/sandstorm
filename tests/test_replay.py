@@ -95,7 +95,7 @@ def test_slack_prompt_only_without_approval_or_memory(history, requests):
     assert request.user_id is request.team_id is request.channel_id is None
     assert request.files is request.resume is request.fork_session is None
     assert request.allowed_mcp_servers == request.allowed_skills == request.allowed_agents == []
-    assert request._memory_scopes == frozenset()
+    assert request._memories == ()
     # Check the final runner config even when the local project has integrations.
     config, skills = _build_agent_config(
         request,

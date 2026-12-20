@@ -474,6 +474,8 @@ def test_stdin_failure_stops_a_pending_agent_without_replaying(sbx, caplog):
 def test_transient_context_is_stdin_only_and_cannot_inherit_or_save_a_session(
     sbx, monkeypatch, caplog
 ):
+    from sandstorm.memory import Memory
+
     evidence = '[1] Private source\n[2] rozhodnutí "A"'
     config = {
         "template_skills": True,
@@ -491,6 +493,11 @@ def test_transient_context_is_stdin_only_and_cannot_inherit_or_save_a_session(
         allowed_tools=["Bash", "Skill"],
         include_partial_messages=True,
         files={"input.txt": "sample"},
+    )
+    request._memories = (Memory("id", "team", "user", "personal preference", "date"),)
+    monkeypatch.setattr(
+        "sandstorm.config.memory_store.list",
+        lambda *args, **kwargs: pytest.fail("A transient request cannot look up memories"),
     )
 
     async def wait(on_stdout, on_stderr):
@@ -532,6 +539,7 @@ def test_transient_context_is_stdin_only_and_cannot_inherit_or_save_a_session(
     }
     uploaded = _read_config(sbx)
     assert uploaded["ephemeral"] is True
+    assert "personal preference" not in str(uploaded)
     envs = sbx.run.await_args.kwargs["envs"]
     assert (
         envs["DISABLE_PROMPT_CACHING"] == envs["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"

@@ -41,6 +41,7 @@ class Run:
     thread_ts: str | None = None
     slack_workspace_id: str | None = None
     slack_shared: bool = False
+    slack_memory_revision: str | None = None
     # Only the keys explicitly allowed by `_CONFIG_SNAPSHOT_KEYS` are written here;
     # env / secret / mcp_servers values are intentionally excluded to keep the
     # JSONL file free of credentials.
@@ -132,6 +133,7 @@ class RunStore:
         thread_ts: str | None = None,
         slack_workspace_id: str | None = None,
         slack_shared: bool = False,
+        slack_memory_revision: str | None = None,
         config_snapshot: dict | None = None,
     ) -> Run:
         run = Run(
@@ -149,6 +151,7 @@ class RunStore:
             thread_ts=thread_ts,
             slack_workspace_id=slack_workspace_id,
             slack_shared=slack_shared,
+            slack_memory_revision=slack_memory_revision,
             config_snapshot=config_snapshot,
         )
         self._index[id] = run
@@ -217,9 +220,7 @@ class RunStore:
     ) -> Run | None:
         """Return the most recent completed Run in this Slack thread, if any.
 
-        Used by slack.py to pick up a prior agent_session_id (Agent SDK resume)
-        and sandbox_id (E2B pause/resume) when the in-memory pool misses,
-        including after a server restart.
+        The caller checks the audience and current preferences before resuming.
         """
         return self.find_most_recent(
             lambda r: (

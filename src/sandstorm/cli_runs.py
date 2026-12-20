@@ -316,7 +316,7 @@ def replay(
         openrouter_api_key=openrouter_api_key,
         max_budget_usd=budget,
     )
-    request._memory_scopes = frozenset()
+    request._memories = ()
 
     replay_id = f"replay-{secrets.token_hex(3)}"
     click.echo(

@@ -187,7 +187,7 @@ async def run_agent(request: Request, token: str | None = Depends(verify_api_tok
             allowed_skills=[],
             output_format={},
         )
-        query._memory_scopes = frozenset()
+        query._memories = ()
     except ValueError:
         raise HTTPException(503, "Check the Sandstorm server configuration.") from None
     return EventSourceResponse(

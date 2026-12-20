@@ -284,7 +284,7 @@ def test_shared_and_unaddressed_events_never_access_other_channels(w):
     w.send(evidence(), is_ext_shared_channel=True)
     w.send(ask(channel="C1", action_token="skip"), is_ext_shared_channel=True, event_id="Ev2")
     assert not w.api("assistant.search.context") and not w.api("conversations.info")
-    assert w.runs[0][0]._memory_scopes == {"channel"}
+    assert w.runs[0][0]._memories == ()
 
 
 @pytest.mark.parametrize(

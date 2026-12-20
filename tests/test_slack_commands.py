@@ -21,6 +21,8 @@ from tests.test_slack_knowledge import knowledge_workspace as knowledge_workspac
 def preferences(tmp_path, monkeypatch):
     store = MemoryStore(tmp_path / "preferences.jsonl")
     monkeypatch.setattr(slack_commands, "memory_store", store)
+    monkeypatch.setattr("sandstorm.slack_context.memory_store", store)
+    monkeypatch.setattr("sandstorm.config.memory_store", store)
     return store
 
 
@@ -103,3 +105,62 @@ def test_model_choice_is_scoped_to_the_requester_and_conversation(w):
     w.send(message("Run the report", user="U2"))
     assert w.runs[-1][0].model == "sonnet"
     assert "default" in command(w, "reset", name="/model")["text"]
+
+
+@pytest.mark.parametrize(
+    ("channel", "shared", "member_ok", "expected"),
+    [
+        ("D1", False, True, {"team", "channel", "user"}),
+        ("D1", False, False, {"user", "channel"}),
+        ("C1", False, True, {"team", "channel"}),
+        ("C1", False, False, {"channel"}),
+        ("C1", True, True, {"channel"}),
+    ],
+)
+def test_sandbox_memory_matches_verified_audience(
+    w, preferences, channel, shared, member_ok, expected
+):
+    from sandstorm.config import _build_agent_config
+
+    for scope in ("user", "team", "channel"):
+        preferences.remember("T1", "U1", f"saved-{scope}", scope=scope, channel_id=channel)
+    if not member_ok:
+        w.responses["users.info"] = RuntimeError("offline")
+    w.send(message("Run the report", channel=channel), is_ext_shared_channel=shared)
+    request, _, _ = w.runs[0]
+    assert {m.scope for m in request._memories} == expected
+    config, _ = _build_agent_config(request, {}, {})
+    for scope in ("team", "channel", "user"):
+        assert (f"saved-{scope}" in config["system_prompt"]) == (scope in expected)
+    assert "saved-" not in w.store._path.read_text()
+    assert "saved-" not in request.model_dump_json()
+
+
+def test_forgetting_a_preference_invalidates_the_thread_sandbox_after_restart(w, monkeypatch):
+    from sandstorm import slack
+    from sandstorm.config import _build_agent_config
+    from sandstorm.store import RunStore
+
+    command(w, "show all costs", name="/remember", user="U1")
+    w.send(message())
+    previous = w.runs[-1][0]
+    assert "show all costs" in _build_agent_config(previous, {}, {})[0]["system_prompt"]
+    w.send(message("Second", ts="101.123", thread_ts="100.001"), event_id="Ev2")
+    assert w.runs[-1][2]["sandbox_id"] == "sandbox-1"
+    command(w, "costs", name="/forget", user="U1")
+    assert "show all costs" not in _build_agent_config(previous, {}, {})[0]["system_prompt"]
+    monkeypatch.setattr(slack, "run_store", RunStore(w.store._path))
+    w.send(message("Third", ts="102.123", thread_ts="100.001"), event_id="Ev3")
+    request, _, options = w.runs[-1]
+    assert not request.resume and options["sandbox_id"] is None
+    assert request._memories == ()
+
+
+def test_loss_of_team_access_prevents_reuse_of_authorized_session(w, preferences):
+    preferences.remember("T1", "U2", "team setting", scope="team")
+    w.send(message())
+    w.responses["users.info"] = {"user": member("U1", is_restricted=True)}
+    w.send(message("Second", ts="101.123", thread_ts="100.001"), event_id="Ev2")
+    request, _, options = w.runs[-1]
+    assert not request.resume and options["sandbox_id"] is None
+    assert request._memories == ()
