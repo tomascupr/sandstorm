@@ -199,5 +199,11 @@ lifecycle notifications on startup and remove the registration on shutdown.
 Set `SANDSTORM_WEBHOOK_SECRET` to verify signatures across restarts. Automatic
 registration generates a process-local secret if you omit it.
 
-Use `ds webhook list` to inspect registrations. For agent runs triggered by
-an external webhook, see [triggers](triggers.md).
+Automatic cleanup uses the original project and endpoint even if you change
+`.env` while the server is running. After a crash or a key rotation, run
+`ds webhook list` against the original E2B project to check for a leftover
+registration. Remove only the obsolete ID with `ds webhook delete ID`.
+
+To check a receiver without starting a sandbox, send a [local test
+event](api.md#post-webhookse2b). These notifications record sandbox activity.
+To start an agent from an incoming event, configure a [trigger](triggers.md).

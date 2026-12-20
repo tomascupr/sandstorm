@@ -15,14 +15,14 @@ You control its memory, tools and approvals.
 >
 > **Jo** · All 20 test scans passed.
 >
-> **You** · Can we launch?
+> **You** · Select **DM me a progress check** on the locker pilot.
 >
 > **Sandstorm** · **Support approval is still open.** Jo confirmed all 20 test scans passed.
 > I found no sign-off in this thread.
 > [1] Launch decision · [2] Jo's test results
 
-This is an illustrative exchange. In Slack, each numbered source links back to a
-message. The agent checks that the sources are still available before posting an answer.
+This example shows a private progress check. Sandstorm verifies the Slack messages
+before replying. Open the numbered links to check its interpretation.
 
 1. **Find the decision.** Invite Sandstorm to an approved public channel. It quietly
    learns topic words and source references for decisions, owners, processes and facts.

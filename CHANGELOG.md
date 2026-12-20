@@ -34,6 +34,10 @@ All notable changes to Sandstorm will be documented in this file.
   are never overwritten.
 - The optional [OpenBot adapter](docs/openbot.md) accepts authenticated
   AG-UI text turns. It has no tools, workspace context or saved sessions.
+- The [E2B receiver](docs/configuration.md#webhooks) recognizes current lifecycle
+  signatures and fields as well as older Sandstorm test events. Deep health checks
+  and registration use the SDK's API endpoint. Server shutdown stops trigger jobs
+  and attempts to remove the webhook from the project that created it.
 
 ### Upgrading from 0.9.2
 
