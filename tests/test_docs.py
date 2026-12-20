@@ -8,9 +8,13 @@ DOC_ROOTS = (
     ROOT / "docs",
     ROOT / "examples",
     ROOT / "deploy",
+    ROOT / "src" / "sandstorm" / "starters",
 )
 DOC_FILES = (
     ROOT / "README.md",
+    ROOT / "CHANGELOG.md",
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "SECURITY.md",
     ROOT / "clients" / "typescript" / "README.md",
 )
 

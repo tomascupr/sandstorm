@@ -4,9 +4,57 @@ All notable changes to Sandstorm will be documented in this file.
 
 ## [Unreleased]
 
-### Documentation
+### Slack and company knowledge
 
-- document runtime provider and local TypeScript client
+- Ask about a decision, follow its Slack sources, then request a private plan or
+  progress check. Try the [launch example](examples/company-agent/README.md)
+  offline with `ds demo`.
+- Sandstorm now learns automatically from human messages in internal public
+  channels it joins. It saves topic labels and source references locally.
+  Browse entries in App Home or use `/brain`. Source authors and admins can
+  correct or forget them. [Data handling and removal](docs/company-brain.md)
+- Questions can use Slack's public Real-time Search when available. Wider
+  matches stay private to the requester. Sandstorm verifies sources before
+  posting an answer. Sourced answers run without tools or session reuse.
+- See task progress, stop a run, work with thread files and resume eligible
+  tasks. [One-time tool approvals](docs/slack.md#approve-selected-tools) are
+  optional. Existing automation continues by default.
+
+### Runtime and clients
+
+- Updated the Slack SDK, Bolt, E2B, Claude Agent SDK, FastAPI, OpenTelemetry
+  and client dependencies. Added a Python lockfile and CI for Python 3.11–3.15.
+- Fail incomplete streams and invalid structured results. Keep errors that
+  arrive after an SDK result. The Python and TypeScript clients handle
+  streamed files and HTTP errors.
+- Filter and inspect runs in the dashboard. [Replay](docs/replay.md)
+  starts in a fresh sandbox with tools disabled by default.
+- Preview a [trigger](docs/triggers.md) with `ds trigger test NAME --dry-run`.
+  Use `--output-dir DIR` on a live CLI task to keep files. Existing targets
+  are never overwritten.
+- The optional [OpenBot adapter](docs/openbot.md) accepts authenticated
+  AG-UI text turns. It has no tools, workspace context or saved sessions.
+
+### Upgrading from 0.9.2
+
+1. **Test in a separate Slack app.** [Migration to agent messaging](docs/slack.md#upgrade-an-existing-slack-app)
+   is one-way. Review `ds slack manifest`, reinstall for changed grants and
+   run `ds slack verify`. Get workspace approval for learning before inviting
+   the app. Use `--no-brain` or `--no-search` with both manifest and setup
+   to opt out. Optional model classification defaults to zero calls per day.
+2. **Back up `.sandstorm/`.** Keep it on protected persistent storage and
+   run [one worker and one replica](docs/deployment.md#operations-and-upgrades)
+   for Slack, approvals, cancellation and scheduled tasks.
+3. **Check project settings.** Run `uv sync --locked --all-extras` and
+   `source .venv/bin/activate` from this checkout, then `ds doctor` from your
+   project. Rebuild a custom [E2B template](docs/configuration.md#runtime-provider)
+   to pick up the new document tools
+   and SDK. Building a template uses E2B credits.
+4. **Review credentials and tool names.** [Custom gateways](docs/multi-llm.md)
+   need a dedicated `ANTHROPIC_AUTH_TOKEN`. Reference `LINEAR_API_KEY`
+   explicitly in MCP settings if needed. New GitHub and Linear installs use
+   [official HTTP endpoints](docs/configuration.md#mcp-servers). Existing
+   definitions stay in place until you change them.
 
 ## [0.9.2] - 2026-04-17
 
