@@ -10,7 +10,7 @@ from pathlib import Path
 
 from e2b import AsyncSandbox
 
-from .config import _SKILL_NAME_PATTERN
+from .models import NAME_PATTERN
 from .telemetry import get_tracer
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ def _load_skills_dir(skills_dir: str) -> dict[str, dict[str, str]]:
     for entry in base.iterdir():
         if not entry.is_dir():
             continue
-        if not _SKILL_NAME_PATTERN.match(entry.name):
+        if not NAME_PATTERN.fullmatch(entry.name):
             logger.warning("skills_dir: skipping %r (invalid name)", entry.name)
             continue
         skill_file = entry / "SKILL.md"

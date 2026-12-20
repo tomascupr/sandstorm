@@ -226,7 +226,7 @@ class TestLoadSkillsDir:
         valid.mkdir(parents=True)
         (valid / "SKILL.md").write_text("valid")
         # Invalid names that should be skipped
-        for bad_name in ["has space", "path..traversal", ".hidden"]:
+        for bad_name in ["has space", "path..traversal", ".hidden", "newline\n"]:
             bad = skills_dir / bad_name
             bad.mkdir(parents=True)
             (bad / "SKILL.md").write_text("should be skipped")

@@ -12,12 +12,9 @@ from dotenv import load_dotenv as _load_dotenv
 
 from .channels import validate_channels_section
 from .memory import memory_store
-from .models import NAME_PATTERN, QueryRequest
+from .models import QueryRequest
 
 logger = logging.getLogger(__name__)
-
-# Regex for valid skill names (re-exported from models for convenience)
-_SKILL_NAME_PATTERN = NAME_PATTERN
 
 # Common settings only. QueryRequest selects the active provider's credentials.
 _PROVIDER_ENV_KEYS = [

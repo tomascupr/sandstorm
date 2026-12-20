@@ -168,13 +168,10 @@ class TestWhitelistFields:
         )
         assert req.extra_skills == {"my-skill": "# Skill content", "skill_2": "content"}
 
-    def test_extra_skills_rejects_invalid_names(self):
+    @pytest.mark.parametrize("name", ["bad name!", "path..traversal", "newline\n"])
+    def test_extra_skills_rejects_invalid_names(self, name):
         with pytest.raises(ValidationError, match="Invalid skill name"):
-            QueryRequest(prompt="test", extra_skills={"bad name!": "content"})
-
-    def test_extra_skills_rejects_dotted_names(self):
-        with pytest.raises(ValidationError, match="Invalid skill name"):
-            QueryRequest(prompt="test", extra_skills={"path..traversal": "content"})
+            QueryRequest(prompt="test", extra_skills={name: "content"})
 
     def test_extra_agents_accepts_valid_names(self):
         req = QueryRequest(
@@ -184,9 +181,10 @@ class TestWhitelistFields:
         assert "helper" in req.extra_agents
         assert "my-agent_2" in req.extra_agents
 
-    def test_extra_agents_rejects_invalid_names(self):
+    @pytest.mark.parametrize("name", ["bad name!", "newline\n"])
+    def test_extra_agents_rejects_invalid_names(self, name):
         with pytest.raises(ValidationError, match="Invalid agent name"):
-            QueryRequest(prompt="test", extra_agents={"bad name!": {"model": "haiku"}})
+            QueryRequest(prompt="test", extra_agents={name: {"model": "haiku"}})
 
 
 class TestTimeoutBounds:

@@ -4,7 +4,15 @@ from collections.abc import Mapping
 from posixpath import normpath
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from .memory import Memory
@@ -174,25 +182,16 @@ class QueryRequest(BaseModel):
         ),
     )
 
-    @field_validator("extra_agents")
+    @field_validator("extra_agents", "extra_skills")
     @classmethod
-    def validate_extra_agent_names(cls, v: dict[str, dict] | None) -> dict[str, dict] | None:
-        if v is None:
-            return v
-        for name in v:
-            if not NAME_PATTERN.match(name):
-                raise ValueError(f"Invalid agent name {name!r}: must match [a-zA-Z0-9_-]+")
-        return v
-
-    @field_validator("extra_skills")
-    @classmethod
-    def validate_extra_skill_names(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        if v is None:
-            return v
-        for name in v:
-            if not NAME_PATTERN.match(name):
-                raise ValueError(f"Invalid skill name {name!r}: must match [a-zA-Z0-9_-]+")
-        return v
+    def validate_extra_names(cls, entries: dict | None, info: ValidationInfo) -> dict | None:
+        for name in entries or ():
+            if not NAME_PATTERN.fullmatch(name):
+                kind = "agent" if info.field_name == "extra_agents" else "skill"
+                raise ValueError(
+                    f"Invalid {kind} name {name!r}: must match {NAME_PATTERN.pattern}"
+                )
+        return entries
 
     @field_validator("files")
     @classmethod
