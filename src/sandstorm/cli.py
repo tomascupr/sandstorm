@@ -12,6 +12,7 @@ import click
 
 from . import __version__
 from .cli_demo import demo
+from .cli_files import output_directory
 from .cli_project import add, get_env_value, read_env_values, upsert_env_file
 from .cli_runs import _cli_request, _run_cli_agent, cancel, query, replay
 from .cli_slack import slack
@@ -555,19 +556,22 @@ def _trigger_preview(trigger, fixture: Path | None) -> str:
 
 @trigger.command("test")
 @click.argument("name")
+@output_directory
 @click.option("--dry-run", is_flag=True, help="Preview the trigger prompt offline, without keys.")
 @click.option(
     "--fixture",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="JSON event data for a webhook or reaction preview. Requires --dry-run.",
 )
-def trigger_test(name: str, dry_run: bool, fixture: Path | None) -> None:
+def trigger_test(name: str, dry_run: bool, fixture: Path | None, output_dir: Path | None) -> None:
     """Run NAME directly with live tools, or use --dry-run to preview the template."""
     from .config import load_sandstorm_config
     from .triggers import load_triggers
 
     if fixture is not None and not dry_run:
         raise click.UsageError("--fixture requires --dry-run.")
+    if dry_run and output_dir is not None:
+        raise click.UsageError("--output-dir requires a live run. Omit it for a preview.")
     try:
         config = load_sandstorm_config()
         if config is None:
@@ -599,4 +603,4 @@ def trigger_test(name: str, dry_run: bool, fixture: Path | None) -> None:
         team_id="__trigger__",
         user_id=match.name,
     )
-    _run_cli_agent(request, f"trigger-{match.name}", json_output=False)
+    _run_cli_agent(request, f"trigger-{match.name}", json_output=False, output_dir=output_dir)

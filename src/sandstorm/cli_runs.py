@@ -17,7 +17,7 @@ from e2b import AuthenticationException, SandboxException
 from pydantic import ValidationError
 
 from . import _LOG_DATEFMT, _LOG_FORMAT
-from .cli_files import read_inputs
+from .cli_files import output_directory, read_inputs, save_outputs
 from .config import load_project_dotenv as load_dotenv
 from .models import QueryRequest
 from .outcome import RunOutcome
@@ -78,21 +78,38 @@ def _print_event(event: dict) -> bool:
     return printed_text
 
 
-def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool) -> RunOutcome:
+def _run_cli_agent(
+    request: QueryRequest,
+    request_id: str,
+    *,
+    json_output: bool,
+    output_dir: Path | None = None,
+) -> RunOutcome:
     """Run once and report success only after the stream and cleanup finish."""
     from .sandbox import run_agent_in_sandbox
 
+    if output_dir is not None:
+        try:
+            output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise click.ClickException(f"Cannot create the output directory. {exc}") from exc
     outcome = RunOutcome(model=request.model)
 
     async def _run() -> None:
         result = None
         printed_text = False
+        file_count = 0
+        files = []
         async for line in run_agent_in_sandbox(request, request_id):
             previous_error = outcome.error
             event = outcome.consume(line)
             if json_output:
                 click.echo(line)
-            if event.get("type") == "result" and not previous_error:
+            if event.get("type") == "file":
+                file_count += 1
+                if output_dir is not None:
+                    files.append(event)
+            elif event.get("type") == "result" and not previous_error:
                 result = event
             elif not json_output and not outcome.error:
                 printed_text |= _print_event(event)
@@ -108,6 +125,17 @@ def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool)
             if text and not printed_text and result.get("structured_output") is None:
                 click.echo(text)
             _print_event(result)
+        if files and output_dir is not None:
+            save_outputs(output_dir, files)
+        elif output_dir is not None:
+            click.echo("The agent returned no files to save.", err=True)
+        elif file_count and not json_output:
+            count = "1 file" if file_count == 1 else f"{file_count} files"
+            click.echo(
+                f"The agent returned {count}. No local copies were saved. "
+                "Use --output-dir DIR to keep files on future runs.",
+                err=True,
+            )
 
     try:
         asyncio.run(_run())
@@ -134,6 +162,7 @@ def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool)
     help="Sandbox timeout in seconds. Defaults to sandstorm.json or 300.",
 )
 @click.option("--json-output", is_flag=True, help="Output raw JSON lines.")
+@output_directory
 @click.option(
     "--anthropic-api-key",
     default=None,
@@ -163,6 +192,7 @@ def query(
     max_turns: int | None,
     timeout: int | None,
     json_output: bool,
+    output_dir: Path | None,
     anthropic_api_key: str | None,
     e2b_api_key: str | None,
     openrouter_api_key: str | None,
@@ -182,7 +212,7 @@ def query(
         e2b_api_key=e2b_api_key,
         openrouter_api_key=openrouter_api_key,
     )
-    _run_cli_agent(request, "cli", json_output=json_output)
+    _run_cli_agent(request, "cli", json_output=json_output, output_dir=output_dir)
 
 
 def _replay_tools(requested: str | None, snapshot: dict, *, slack: bool) -> list[str]:
@@ -220,8 +250,9 @@ def _replay_tools(requested: str | None, snapshot: dict, *, slack: bool) -> list
     "-o",
     type=click.Path(dir_okay=False, resolve_path=True),
     default=None,
-    help="Write the successful replay's Markdown report to this file. Defaults to stderr.",
+    help="Write the successful replay's Markdown report to a new file. Defaults to stderr.",
 )
+@output_directory
 @click.option("--json-output", is_flag=True, help="Stream raw JSON events to stdout.")
 @click.option("--anthropic-api-key", default=None, help="Anthropic API key.")
 @click.option("--e2b-api-key", default=None, help="E2B API key.")
@@ -232,6 +263,7 @@ def replay(
     budget: float | None,
     allowed_tools: str | None,
     output: str | None,
+    output_dir: Path | None,
     json_output: bool,
     anthropic_api_key: str | None,
     e2b_api_key: str | None,
@@ -300,7 +332,7 @@ def replay(
     elif original.files_count > len(request.files or {}):
         click.echo("Warning: some original attachments were not saved.", err=True)
 
-    outcome = _run_cli_agent(request, replay_id, json_output=json_output)
+    outcome = _run_cli_agent(request, replay_id, json_output=json_output, output_dir=output_dir)
     report_lines = _format_replay_report(
         original=original,
         replay_id=replay_id,
@@ -313,8 +345,10 @@ def replay(
     report = "\n".join(report_lines)
     if output:
         try:
-            Path(output).write_text(report + "\n", encoding="utf-8")
+            with Path(output).open("x", encoding="utf-8") as destination:
+                destination.write(report + "\n")
         except OSError as exc:
+            click.echo("\n" + report, err=True)
             raise click.ClickException(
                 f"Replay completed, but the report could not be saved to {output}: {exc}"
             ) from exc
