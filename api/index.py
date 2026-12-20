@@ -1,6 +1,3 @@
-import sys
-from pathlib import Path
+"""Vercel loads the installed package, just like the CLI and the container."""
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-
-from sandstorm.main import app  # noqa: E402, F401
+from sandstorm.main import app as app
