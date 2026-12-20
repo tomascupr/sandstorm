@@ -5,6 +5,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Literal
 
@@ -44,6 +45,28 @@ class Run:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def summary(self) -> dict:
+        """A bounded dashboard row. Never copy replay files, full inputs or routing IDs."""
+        origin = "api"
+        if self.thread_ts:
+            origin = "slack"
+        elif self.team_id == "__trigger__" and self.id.startswith("trigger-"):
+            origin = "trigger"
+        return {
+            "id": self.id,
+            "prompt": self.prompt[:100],
+            "origin": origin,
+            "status": self.status,
+            "started_at": self.started_at,
+            "model": self.model,
+            "files_count": self.files_count,
+            "cost_usd": self.cost_usd,
+            "num_turns": self.num_turns,
+            "duration_secs": self.duration_secs,
+            "feedback": self.feedback,
+            "error": self.error[:1000] if self.error else None,
+        }
 
 
 # Whitelist of sandstorm.json / QueryRequest keys that are safe to snapshot into
@@ -189,10 +212,9 @@ class RunStore:
         run.feedback_user = user
         self._append_to_file(run)
 
-    def list(self, limit: int = 50) -> list[dict]:
-        runs = list(self._runs)
-        runs.reverse()  # newest first
-        return [r.to_dict() for r in runs[:limit]]
+    def list(self, limit: int = 50, *, summary: bool = False) -> list[dict]:
+        rows = islice(reversed(self._runs), max(0, limit))
+        return [run.summary() if summary else run.to_dict() for run in rows]
 
     def get(self, run_id: str) -> Run | None:
         """Return the Run with this id, or None. O(1)."""

@@ -10,8 +10,9 @@ import uuid
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
 from pathlib import Path
+from typing import Literal
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sse_starlette.sse import EventSourceResponse
@@ -298,9 +299,13 @@ async def dashboard():
     description="Returns recent agent runs, newest first.",
 )
 async def list_runs(
-    limit: int = Query(50, ge=1, le=1000), token: str | None = Depends(verify_api_token)
+    response: Response,
+    limit: int = Query(50, ge=1, le=1000),
+    view: Literal["full", "summary"] = "full",
+    token: str | None = Depends(verify_api_token),
 ):
-    return run_store.list(limit=limit)
+    response.headers["Cache-Control"] = "no-store"
+    return run_store.list(limit=limit, summary=view == "summary")
 
 
 @app.get("/health", summary="Health check", description="Returns 200 if the server is running.")

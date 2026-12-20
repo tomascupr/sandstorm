@@ -398,3 +398,42 @@ def test_store_persists_workspace_scope_with_private_permissions(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
     run = RunStore(path=path).get("id")
     assert run.slack_workspace_id == "T1" and run.slack_shared
+
+
+def test_dashboard_summary_does_not_copy_replay_data(monkeypatch, tmp_path, test_env_no_auth):
+    from fastapi.testclient import TestClient
+
+    from sandstorm import main
+    from sandstorm.store import Run, RunStore
+
+    store = RunStore(path=tmp_path / "runs.jsonl")
+    monkeypatch.setattr(main, "run_store", store)
+    store.create("task1", "Prompt", None, raw_prompt="hidden prompt")
+    store.create("trigger-test-1", "Trigger", None, team_id="__trigger__")
+    store.create(
+        "task2",
+        "Question",
+        "sonnet",
+        thread_ts="100.00003",
+        config_snapshot={"files": {"input.csv": "private attachment"}},
+        team_id="workspace-id",
+        sandbox_id="sandbox-id",
+    )
+    store.fail("task2", "Stopped")
+    with TestClient(main.app) as client:
+        assert client.get("/runs").json()[0]["config_snapshot"]["files"]
+        assert client.get("/runs?view=bad").status_code == 422
+
+        def no_deep_copy(_run):
+            raise AssertionError("Summary unexpectedly read the full run")
+
+        monkeypatch.setattr(Run, "to_dict", no_deep_copy)
+        res = client.get("/runs?view=summary")
+        assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+        records = res.json()
+        assert [r["origin"] for r in records] == ["slack", "trigger", "api"]
+        assert records[0]["error"] == "Stopped"
+        assert client.get("/runs?limit=1&view=summary").json() == records[:1]
+        for field in ("raw_prompt", "config_snapshot", "sandbox_id", "team_id", "thread_ts"):
+            assert field not in res.text
+        assert "private attachment" not in res.text
