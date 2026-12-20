@@ -295,6 +295,14 @@ def load_sandstorm_config() -> dict | None:
     return _config_cache
 
 
+def mcp_server_allowed(name: str, allowed_tools: list[str] | None) -> bool:
+    """Whether a tool policy permits connecting this server at all."""
+    prefix = f"mcp__{name}"
+    return allowed_tools is None or any(
+        tool == prefix or tool.startswith(prefix + "__") for tool in allowed_tools
+    )
+
+
 def _build_agent_config(
     request: QueryRequest,
     sandstorm_config: dict,
@@ -331,10 +339,7 @@ def _build_agent_config(
         mcp_servers = {
             name: server
             for name, server in mcp_servers.items()
-            if any(
-                tool == f"mcp__{name}" or tool.startswith(f"mcp__{name}__")
-                for tool in allowed_tools
-            )
+            if mcp_server_allowed(name, allowed_tools)
         }
     _refresh_project_dotenv()
     mcp_servers = _resolve_mcp_servers(mcp_servers)
