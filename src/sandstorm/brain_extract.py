@@ -122,6 +122,29 @@ def _owner_topic(marker: str, before: str, after: str) -> str:
     return re.split(r"\b(?:ist|sind)\b", topic, maxsplit=1)[0]
 
 
+def _topic_words(text: str) -> list[str]:
+    return [
+        word
+        for word in terms(text)
+        if 2 <= len(word) <= 24 and not word.isnumeric() and word not in _NOISE
+    ]
+
+
+def _decision_words(text: str) -> list[str]:
+    """Keep the subject first and reserve up to two labels for the assigned task."""
+    first, *later = re.split(r"(?<=[.!;])\s+", text)
+    for sentence in later:
+        owner = re.search(rf"\b(?:{_MARKERS['owner']})\b", sentence)
+        if owner:
+            topic = _owner_topic(owner[0], sentence[: owner.start()], sentence[owner.end() :])
+            # Stop before a second assignment could introduce another person's name.
+            # Czech "a" joins clauses, but an English task can start with "a".
+            topic = re.split(r",|\b(?:and|but|und|aber|ale)\b|(?<=\w) a ", topic, maxsplit=1)[0]
+            main = _topic_words(first)
+            return [*main[:2], *_topic_words(topic)[:2], *main[2:]]
+    return _topic_words(text)
+
+
 def local_candidate(text: str) -> Candidate | None:
     """Only certain matches are usable on their own. The rest need model confirmation."""
     cleaned = _clean(text)
@@ -147,11 +170,7 @@ def local_candidate(text: str) -> Candidate | None:
             return None
         kind = "fact"
         plain = _TENTATIVE.sub(" ", plain)
-    words = [
-        word
-        for word in terms(plain)
-        if 2 <= len(word) <= 24 and not word.isnumeric() and word not in _NOISE
-    ]
+    words = _decision_words(plain) if kind == "decision" else _topic_words(plain)
     return _labels(kind, words, certain)
 
 

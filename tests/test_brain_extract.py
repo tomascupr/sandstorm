@@ -64,6 +64,35 @@ def test_owner_labels_keep_the_topic_without_the_name(text, tags):
 
 
 @pytest.mark.parametrize(
+    ("follow_up", "topic"),
+    [
+        ("Jo owns the scanner test due Friday. Eli suggested another date.", "scanner test"),
+        ("<@U256> owns a scanner test.", "scanner test"),
+        ("The scanner test is owned by Jo.", "scanner test"),
+        ("Jo owns hiring and Eli owns payroll.", "hiring"),
+        ("Za sklad odpovídá Milan.", "sklad"),
+        ("Petr má na starosti sklad a Eva má na starosti dopravu.", "sklad"),
+        ("Für die Inventur ist Martin zuständig.", "inventur"),
+        ("Owner: Alice.", ""),
+    ],
+)
+def test_a_decision_keeps_only_the_topic_of_the_first_assignment(follow_up, topic):
+    candidate = local_candidate(f"Decision: Launch Atlas. {follow_up}")
+    assert candidate and candidate.kind == "decision"
+    assert candidate.tags == f"launch atlas {topic}".strip()
+
+
+def test_long_decision_keeps_its_subject_and_assignment_inside_the_label_budget():
+    subject = "communications responsibilities"
+    text = f"Decision: {subject} for international distribution partners. Jo owns incident triage."
+    candidate = local_candidate(text)
+    assert candidate and candidate.subject == subject
+    labels = candidate.tags.split()
+    assert {"incident", "triage"} <= set(labels)
+    assert len(labels) <= 6 and len(candidate.tags) <= 100
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Who owns billing?",
