@@ -111,20 +111,23 @@ class TestAutoRegisterWebhook:
         monkeypatch.setattr(main_mod, "_WEBHOOK_SECRET", "")
         monkeypatch.setenv("SANDSTORM_WEBHOOK_SECRET", "test-secret")
         monkeypatch.setenv("E2B_API_KEY", "local-key")
+        monkeypatch.setenv("E2B_API_URL", "https://sandbox.example.org/first")
         monkeypatch.setattr(
             main_mod, "load_sandstorm_config", lambda: {"webhook_url": "https://example.org"}
         )
 
         async def run_server():
             async with main_mod.lifespan(app):
+                monkeypatch.setenv("E2B_API_KEY", "rotated")
+                monkeypatch.setenv("E2B_API_URL", "https://sandbox.example.org/second")
                 if stage == "running":
                     raise RuntimeError("interrupted")
 
         with (
-            patch("sandstorm.main.register_webhook", return_value="example") as register,
-            patch("sandstorm.main.webhook_request") as deregister,
+            patch("urllib.request.urlopen") as send,
             patch("sandstorm.trigger_runtime.load_triggers", return_value=[]) as setup,
         ):
+            send.return_value.__enter__.return_value.read.side_effect = [b'{"id":"example"}', b""]
             if stage == "startup":
                 setup.side_effect = RuntimeError("interrupted")
             if stage == "normal":
@@ -132,10 +135,13 @@ class TestAutoRegisterWebhook:
             else:
                 with pytest.raises(RuntimeError, match="interrupted"):
                     asyncio.run(run_server())
-        register.assert_called_once_with(
-            "local-key", "https://example.org", "test-secret", name="sandstorm-auto"
+        register, deregister = (call.args[0] for call in send.call_args_list)
+        endpoint = "https://sandbox.example.org/first/events/webhooks"
+        assert register.get_method() == "POST" and register.full_url == endpoint
+        assert deregister.get_method() == "DELETE" and deregister.full_url == endpoint + "/example"
+        assert (
+            register.get_header("X-api-key") == deregister.get_header("X-api-key") == "local-key"
         )
-        deregister.assert_called_once_with("DELETE", "/example", "local-key")
         assert "SANDSTORM_WEBHOOK_SECRET" not in caplog.text
 
     def test_manual_and_automatic_registration_match_and_keep_settings_private(
@@ -158,7 +164,8 @@ class TestAutoRegisterWebhook:
             result = CliRunner().invoke(cli, ["webhook", "register", base + query, "--no-save"])
             assert result.exit_code == 0 and "test-id" in result.output
             with caplog.at_level(logging.INFO, logger="sandstorm.main"):
-                assert main_mod._auto_register_webhook() == "test-id"
+                registration = main_mod._auto_register_webhook()
+                assert registration.id == "test-id" and "test-sandbox" not in repr(registration)
         manual, automatic = (json.loads(call.args[0].data) for call in post.call_args_list)
         assert manual == {**automatic, "name": "sandstorm"}
         assert automatic["url"] == url + query and automatic["name"] == "sandstorm-auto"

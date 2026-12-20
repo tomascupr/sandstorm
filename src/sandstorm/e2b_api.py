@@ -6,8 +6,9 @@ import hmac
 import json
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from http.client import HTTPException
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from e2b import ConnectionConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, Field
@@ -59,13 +60,18 @@ class E2BApiError(RuntimeError):
 
 
 def webhook_request(
-    method: str, path: str, api_key: str, data: dict | None = None
+    method: str,
+    path: str,
+    api_key: str,
+    data: dict | None = None,
+    *,
+    endpoint: str | None = None,
 ) -> dict | list | None:
     """Make a request to the E2B webhook API.
 
     Raises E2BApiError on HTTP errors or connection failures.
     """
-    url = api_url(f"/events/webhooks{path}")
+    url = (endpoint or api_url("/events/webhooks")) + path
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
     body = json.dumps(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -88,7 +94,21 @@ def webhook_request(
         raise E2BApiError("Expected a JSON response from the E2B API.") from exc
 
 
-def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> str:
+@dataclass(frozen=True)
+class WebhookRegistration:
+    """Keep cleanup bound to the creating project across configuration reloads."""
+
+    id: str
+    endpoint: str = field(repr=False)
+    api_key: str = field(repr=False)
+
+    def delete(self) -> None:
+        webhook_request(
+            "DELETE", "/" + quote(self.id, safe=""), self.api_key, endpoint=self.endpoint
+        )
+
+
+def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> WebhookRegistration:
     """Register one lifecycle receiver from a base URL or the full callback path."""
     try:
         parts = urlsplit(url)
@@ -110,8 +130,9 @@ def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> str:
             "sandbox.lifecycle.killed",
         ],
     }
-    result = webhook_request("POST", "", api_key, payload)
+    endpoint = api_url("/events/webhooks")
+    result = webhook_request("POST", "", api_key, payload, endpoint=endpoint)
     webhook_id = result.get("id") if isinstance(result, dict) else None
     if not isinstance(webhook_id, str) or not webhook_id:
         raise E2BApiError("E2B returned no webhook ID. Check ds webhook list before retrying.")
-    return webhook_id
+    return WebhookRegistration(webhook_id, endpoint, api_key)

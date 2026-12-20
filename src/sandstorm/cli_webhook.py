@@ -64,10 +64,10 @@ def webhook_register(url: str, secret: str | None, e2b_api_key: str | None, no_s
         secret = secrets.token_hex(32)
 
     try:
-        webhook_id = register_webhook(api_key, url, secret, name="sandstorm")
+        registration = register_webhook(api_key, url, secret, name="sandstorm")
     except E2BApiError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"Webhook registered: {webhook_id}")
+    click.echo(f"Webhook registered: {registration.id}")
 
     if not no_save:
         upsert_env_file(Path.cwd() / ".env", "SANDSTORM_WEBHOOK_SECRET", secret)

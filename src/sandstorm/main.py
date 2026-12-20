@@ -26,9 +26,9 @@ from .config import load_sandstorm_config
 from .e2b_api import (
     E2BApiError,
     LifecycleEvent,
+    WebhookRegistration,
     register_webhook,
     verify_webhook_signature,
-    webhook_request,
 )
 from .e2b_api import api_url as e2b_api_url
 from .memory import memory_store
@@ -59,11 +59,8 @@ logger = logging.getLogger(__name__)
 _WEBHOOK_SECRET = os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
 
 
-def _auto_register_webhook() -> str | None:
-    """Register an E2B lifecycle webhook from sandstorm.json config.
-
-    Returns the webhook ID on success, None if skipped or on failure.
-    """
+def _auto_register_webhook() -> WebhookRegistration | None:
+    """Register an E2B lifecycle webhook if the project requests it."""
     global _WEBHOOK_SECRET
 
     config = load_sandstorm_config()
@@ -79,24 +76,25 @@ def _auto_register_webhook() -> str | None:
         logger.info("Auto-generated webhook secret (set SANDSTORM_WEBHOOK_SECRET to persist)")
 
     try:
-        webhook_id = register_webhook(api_key, webhook_url, _WEBHOOK_SECRET, name="sandstorm-auto")
+        registration = register_webhook(
+            api_key, webhook_url, _WEBHOOK_SECRET, name="sandstorm-auto"
+        )
     except E2BApiError as exc:
         logger.warning("Could not register the E2B webhook: %s", exc)
         return None
-    logger.info("Auto-registered E2B webhook: id=%s", webhook_id)
-    return webhook_id
+    logger.info("Auto-registered E2B webhook: id=%s", registration.id)
+    return registration
 
 
-def _auto_deregister_webhook(webhook_id: str | None) -> None:
+def _auto_deregister_webhook(registration: WebhookRegistration | None) -> None:
     """Deregister the auto-registered E2B webhook (best-effort cleanup)."""
-    if webhook_id is None:
+    if registration is None:
         return
     try:
-        api_key = os.environ.get("E2B_API_KEY", "")
-        webhook_request("DELETE", f"/{webhook_id}", api_key)
-        logger.info("Deregistered E2B webhook: id=%s", webhook_id)
+        registration.delete()
+        logger.info("Deregistered E2B webhook: id=%s", registration.id)
     except E2BApiError as exc:
-        logger.warning("Could not deregister E2B webhook id=%s: %s", webhook_id, exc)
+        logger.warning("Could not deregister E2B webhook id=%s: %s", registration.id, exc)
 
 
 @asynccontextmanager
@@ -106,14 +104,14 @@ async def lifespan(app: FastAPI):
     except ValueError as e:
         logger.critical("Authentication validation failed: %s", e)
         raise
-    webhook_id = _auto_register_webhook()
+    registration = _auto_register_webhook()
     if not _WEBHOOK_SECRET:
         logger.warning("SANDSTORM_WEBHOOK_SECRET is unset. Webhook verification is disabled.")
     try:
         async with active_triggers(app, load_sandstorm_config()):
             yield
     finally:
-        _auto_deregister_webhook(webhook_id)
+        _auto_deregister_webhook(registration)
 
 
 app = FastAPI(
