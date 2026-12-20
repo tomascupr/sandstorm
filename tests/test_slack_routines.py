@@ -36,6 +36,9 @@ DUE = Routine("r", "T1", "U1", "", "", "Review prices", "UTC", 1)
         "Remind me tomorrow to review budget",
         "Follow up next week about outstanding invoices",
         "Every Monday at noon order supplies",
+        "Every Monday morning review the invoices",
+        "Schedule remind me tomorrow at noon to check outstanding orders",
+        "Remind me to submit an invoice in 30 minutes",
     ],
 )
 def test_unsupported_time_never_starts_an_immediate_run(w, text):

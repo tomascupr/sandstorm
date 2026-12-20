@@ -32,11 +32,12 @@ _DELAY = re.compile("in " + _DURATION, re.I)
 # An unsupported schedule must not become an instruction to act immediately.
 _INTENT = re.compile(
     r"(?:(?:can|could) you )?(?:please )?"
-    r"(?:(?:schedule|remind me|follow up) (?:(?:on|for) )?(?:in (?=\d|an? |one |two )|"
+    r"(?:(?:schedule )?remind me to |(?:schedule )?(?:schedule|remind me|follow up) "
+    r"(?:(?:on|for) )?(?:in (?=\d|an? |one |two )|"
     r"at|tomorrow|today|tonight|next|this (?:morning|evening|afternoon|week)|"
     r"every|daily|weekly|monthly|weekdays|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
     r"|(?:every (?:day|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
-    r"today|tomorrow|daily|weekdays) at)\b",
+    r"today|tomorrow|daily|weekdays) (?:at|morning|evening|afternoon|night))\b",
     re.I,
 )
 _SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
