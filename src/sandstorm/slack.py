@@ -189,8 +189,12 @@ def create_slack_app(
     async def decide_tool(ack, body, context, respond):
         await ack()
         status = agent.approvals.resolve(body, context.get("team_id"))
-        if status and body.get("response_url"):
-            await respond(text=status, replace_original=True)
+        if body.get("response_url"):
+            await respond(
+                text=status or "This request is no longer available to you. Nothing changed.",
+                response_type="ephemeral",
+                replace_original=bool(status),
+            )
 
     @app.action(re.compile(r"^sandstorm_feedback(?:_positive|_negative)?$"))
     async def handle_feedback(ack, body, client, context):

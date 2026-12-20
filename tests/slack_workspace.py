@@ -134,6 +134,7 @@ async def action(w, button, *, user="U1", team="T1", channel="C1", thread="100.0
         "channel": {"id": channel},
         "message": {"thread_ts": thread},
         "actions": [button],
+        "response_url": "https://hooks.slack.invalid/test",
     }
     res = await w.app.async_dispatch(AsyncBoltRequest(body=body, mode="socket_mode"))
     assert res.status == 200

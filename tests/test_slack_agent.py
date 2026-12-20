@@ -521,10 +521,17 @@ def test_one_tool_approval_is_private_and_bound_to_requester(workspace, monkeypa
             await action(w, yes, channel="C9")
             await action(w, yes, thread="90.000")
             assert not result
+            assert len(w.responded) == 3
+            rejected = w.responded[0]
+            assert rejected["response_type"] == "ephemeral" and not rejected["replace_original"]
+            assert "no longer available" in rejected["text"] and "preview" not in str(rejected)
             await action(w, yes if approve else no)
+            assert w.responded[-1]["text"] == ("Approved once." if approve else "Declined.")
+            assert w.responded[-1]["replace_original"]
             await action(w, no if approve else yes)
             await task
             await action(w, yes)
+            assert w.responded[-2:] == [rejected, rejected]
         assert result == [approve]
         assert "preview" not in str(w.chunks())
 
