@@ -48,14 +48,9 @@ def _build_query_request(
     return QueryRequest(
         prompt=prompt,
         model=model,
-        timeout=None,
         files=files,
         include_partial_messages=True,
-        output_format={},  # Slack is conversational — skip structured output
-        anthropic_api_key=None,
-        e2b_api_key=None,
-        openrouter_api_key=None,
-        max_turns=None,
+        output_format={},  # Slack replies use conversational text.
         team_id=team_id,
         user_id=user_id,
         channel_id=channel_id,

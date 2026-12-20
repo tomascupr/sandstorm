@@ -55,22 +55,22 @@ class QueryRequest(BaseModel):
         description="The task for the agent to execute.",
     )
     anthropic_api_key: str | None = Field(
-        None, description="Anthropic API key. Falls back to ANTHROPIC_API_KEY env var."
+        default=None, description="Anthropic API key. Falls back to ANTHROPIC_API_KEY env var."
     )
     e2b_api_key: str | None = Field(
-        None, description="E2B sandbox API key. Falls back to E2B_API_KEY env var."
+        default=None, description="E2B sandbox API key. Falls back to E2B_API_KEY env var."
     )
     openrouter_api_key: str | None = Field(
-        None,
+        default=None,
         description="OpenRouter API key. Falls back to OPENROUTER_API_KEY env var.",
     )
     model: str | None = Field(
-        None,
+        default=None,
         min_length=1,
         description="Model override (e.g. 'sonnet', 'opus'). Overrides sandstorm.json.",
     )
     max_turns: int | None = Field(
-        None,
+        default=None,
         ge=1,
         description="Max conversation turns (must be >= 1). Overrides sandstorm.json.",
     )
@@ -86,7 +86,7 @@ class QueryRequest(BaseModel):
         description="Sandbox timeout in seconds (5-3600). None = use sandstorm.json or 300.",
     )
     files: dict[str, str] | None = Field(
-        None,
+        default=None,
         description="Files to upload to the sandbox. Keys are relative paths under /home/user/.",
     )
 
