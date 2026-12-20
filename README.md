@@ -1,228 +1,111 @@
 # Sandstorm
 
-**Claude Agent SDK, or any LLM, as a sandboxed agent in your Slack, on your infra.**
+**Build the AI that runs your company. Own it.**
 
-CLI, HTTP API, Python client, Slack bot, and repo-local TypeScript client source over
-the same runtime. Fresh sandbox per thread on the configured runtime, E2B by default,
-with streaming, file uploads, replay, and OpenTelemetry traces out of the box.
+Sandstorm is an open-source company agent that works in Slack. It learns where your
+team makes decisions, finds the original evidence and helps people act on it.
+You control its memory, tools and approvals.
 
-[![CI](https://github.com/tomascupr/sandstorm/actions/workflows/ci.yml/badge.svg)](https://github.com/tomascupr/sandstorm/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/duvo-sandstorm.svg)](https://pypi.org/project/duvo-sandstorm/)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/template/sandstorm)
+[Try the demo](#try-it-without-keys) · [Connect Slack](docs/slack.md) · [How it learns](docs/company-brain.md) · [Compare agents](docs/comparison.md) · [Deploy](docs/deployment.md)
 
-## Why this exists
+## Take a decision from Slack to launch
 
-Anthropic shipped **Claude Managed Agents** (April 2026): great sandbox,
-Anthropic-infra only, Claude-only. Vercel shipped **Slack Agent Skill + Chat
-SDK**: great Slack wizard, Vercel-only, TypeScript-only. Neither runs on your
-infrastructure; neither gives you other LLMs; neither emits to your
-observability backend.
+> **Operations** · We agreed to pilot pickup lockers for 20 customers. Jo owns the scanner test.
+> Launch requires a passing test and Support approval.
+>
+> **Jo** · All 20 test scans passed.
+>
+> **You** · Can we launch?
+>
+> **Sandstorm** · **Support approval is still open.** Jo confirmed all 20 test scans passed.
+> I found no sign-off in this thread.
+> [1] Launch decision · [2] Jo's test results
 
-Sandstorm is the intersection. Self-hosted, multi-provider, Slack-native,
-observable. The shortest path from `pip install` to a production agent that
-runs on your terms.
+This is an illustrative exchange. In Slack, each numbered source links back to a
+message. The agent checks that the sources are still available before posting an answer.
 
-## Who it's for
+1. **Find the decision.** Invite Sandstorm to an approved public channel. It quietly
+   learns topic words and source references for decisions, owners, processes and facts.
+   Open **Home → Browse knowledge** or run `/brain lockers` to inspect the result.
+2. **Make the plan.** Choose **DM me a plan** for a private, cited review. For a file
+   the team can use, the [rollout example](examples/company-agent/README.md) turns a
+   clipboard reaction into a Markdown plan in the original thread.
+3. **Decide what can run.** Give the agent a small set of tools. Require the requester
+   to approve selected calls, such as a write to an issue tracker. Existing automation
+   continues by default.
+4. **Check what changed.** After someone reports progress in the thread, choose
+   **DM me a progress check**. Sandstorm compares the decision with recent replies.
+   Anyone with access can inspect the evidence. The source author or an admin can
+   correct or forget an entry.
 
-- Teams who want Claude-style agents in Slack but can't send runtime traffic
-  to Anthropic or Vercel.
-- Engineers on GPT-5 / Gemini / DeepSeek / Qwen / Kimi / Grok who still want
-  the Claude Agent SDK's tool + skill + sandbox story.
-- Anyone running Langfuse / Phoenix / Langsmith who refuses to operate blind
-  because their agent vendor keeps telemetry in a closed console.
+## Try it without keys
 
-## What a run looks like
+From this checkout, use [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
 
-```bash
-$ ds init research-brief && cd research-brief
-$ ds "Research Acme's competitors, crawl their sites and recent news, and write a one-page briefing PDF with sources."
-
-[tool: WebFetch]  competitor product pages + recent coverage
-[tool: WebSearch] launches, pricing, positioning, buyer signals
-[tool: Write]     briefing.pdf
-[tool: Write]     reports/sources.md
-
---- Result: success | turns: 14 | cost: $0.0731 ---
-
-artifacts:
-  - briefing.pdf
-  - reports/sources.md
+```sh
+uv sync --locked --extra slack
+source .venv/bin/activate
+ds demo
+ds demo --prompt
 ```
 
-Same prompt from Slack:
+The offline demo runs the real local classifier on the fictional decision and
+shows the exact task a reaction would start. It stops before contacting Slack,
+a model or a sandbox.
 
-```
-you:       @Sandstorm research Acme's competitors and post the briefing here
-bot:       (paused thread sandbox resumed)
-           🔧 WebFetch
-           🔧 WebSearch
-           🔧 Write
-           Acme's top three competitors are ...
-           [briefing.pdf uploaded]
-           Model: sonnet | Turns: 14 | Cost: $0.0731 | Duration: 47.2s
-```
+For live work, [create a project](docs/getting-started.md), set your E2B and
+[model provider](docs/multi-llm.md) credentials, then connect a test workspace.
 
-## Three things only OSS can do
-
-1. **Self-host**: runs on your Railway/Fly/K8s/Docker. Data stays in your network.
-   The default E2B runtime is available self-hosted; Anthropic's Managed Agents are
-   Anthropic-infra only.
-2. **Every LLM**: Anthropic direct, OpenRouter (GPT-5, Gemini, DeepSeek, Qwen, Kimi,
-   Grok), Vertex AI, Bedrock, Azure Foundry, any OpenAI-compatible base URL.
-3. **Your observability**: OTel export to [Langfuse](docs/observability.md),
-   Phoenix/Arize, Langsmith, or any OTLP backend. No vendor console.
-
-## Sandstorm vs the closed alternatives
-
-| Feature                    | Sandstorm | Claude Managed Agents | Vercel Slack Agent Skill | claude-code-slack-bot |
-| -------------------------- | :-------: | :-------------------: | :----------------------: | :-------------------: |
-| Self-hosted                |     ✅     |           ❌           |             ❌            |        ✅ (local)      |
-| Sandboxed per thread       |     ✅     |           ✅           |             ✅            |           ❌           |
-| Slack in the box           |     ✅     |           ❌           |             ✅            |           ✅           |
-| Multi-provider (not just Claude) | ✅   |           ❌           |             ✅            |           ❌           |
-| OTel traces to any backend |     ✅     |           ❌           |             ❌            |           ❌           |
-| OSS license                |   MIT     |        Proprietary    |        Apache templates  |          MIT          |
-| Runtime client source in repo | ✅  |           ❌           |             ✅            |           ❌           |
-| Session resume + replay    |     ✅     |           ✅           |             ❌            |           ❌           |
-
-Full side-by-side in [docs/comparison.md](docs/comparison.md);
-"when should I pick each?" in [docs/faq-vs-managed-agents.md](docs/faq-vs-managed-agents.md).
-
-## 60-second quickstart
-
-```bash
-pip install duvo-sandstorm
-ds doctor                  # verify creds before running anything
-ds init research-brief
-cd research-brief
-ds "Research Acme's competitors, crawl their sites, write a one-page brief with sources"
+```sh
+ds init
+cd general-assistant
+ds slack manifest
+ds slack setup
+ds slack verify
+ds slack start
 ```
 
-`ds doctor` is the fastest way to catch a missing `ANTHROPIC_API_KEY` / `E2B_API_KEY` /
-Slack scope before your first real query.
+Accept the default starter. Choose **No** when the wizard offers to start immediately
+so you can verify the installation first. The default learns from eligible messages
+in **every internal public channel the bot joins**. Inform members and review the
+[Slack setup](docs/slack.md) before inviting it. Use `--no-brain` or `--no-search`
+with the manifest and setup commands to disable either feature.
 
-## In Slack
+## One teammate for everyday work
 
-```bash
-pip install "duvo-sandstorm[slack]"
-ds slack setup             # interactive, opens Slack app install in your browser
-ds slack start             # Socket Mode (dev), use --http for production
-```
+| Ask in Slack | What to expect |
+| --- | --- |
+| “Who owns the returns process?” | A lookup across eligible company knowledge and public Slack messages. In channels, wider matches are shown privately to the requester. |
+| “Compare these suppliers and link to current prices.” | Research with the web tools you enable. Ask for the sources and any missing evidence. |
+| “Read these two spreadsheets and send back the accounts that changed.” | Files from the thread enter an isolated sandbox. Generated files return to the thread. |
+| “Open an issue for the missing sign-off.” | A separate action through a configured [MCP tool](docs/custom-mcps.md), with an optional [one-time approval](docs/slack.md#approve-selected-tools). |
+| “Make this a weekly report.” | An operator can add a [scheduled trigger](docs/triggers.md) and preview the request before enabling it. |
 
-Once installed:
+Sourced Slack answers are read-only and use a fresh session. Ordinary tool tasks can
+resume a paused sandbox for the same requester in a thread. You can stop a run in
+Slack, inspect server history and [replay eligible prompts](docs/replay.md)
+in a fresh sandbox. Live work incurs provider and sandbox costs.
 
-- `@Sandstorm review PR 123 in owner/repo`: agent picks up context, runs tests, posts review
-- `/remember shipping address is Berlin`: personal memory
-- `/team-remember shipping address is Berlin`: workspace-wide memory (v0.9.1)
-- `/channel-remember on-call rotation`: channel-scoped memory (v0.9.1)
-- `/cancel`: stop the most recent in-flight run in this channel (v0.9.1)
-- `/model claude-haiku-4-5-20251001`: per-thread model override
-- Reaction triggers: add an emoji to any message to fire an agent (v0.9.1, see [docs/triggers.md](docs/triggers.md))
-- App Home tab shows memories, active runs, channel defaults, and triggers (v0.9.1)
+![Sandstorm run history with fictional tasks, status, model and costs](docs/assets/run-history.png)
 
-Thread continuity is real: each thread keeps its own paused sandbox on the configured runtime,
-E2B by default, so uploaded files, generated outputs, and installed packages survive across
-messages, even across server restarts. See [docs/memory.md](docs/memory.md).
+## What you own
 
-## Triggers (v0.9.1)
+The [MIT-licensed code](LICENSE) includes the Slack app, knowledge store,
+approval logic, API, scheduler and clients. Knowledge lives in SQLite. Saved
+preferences and server history use local files. Skills are readable Markdown.
 
-Fire agent runs from cron schedules, inbound webhooks, or Slack reactions:
+You host the service. Execution uses **E2B** and the **Claude Agent SDK**.
+Choose direct Anthropic, Bedrock, Vertex AI, Microsoft Foundry, OpenRouter or
+a compatible Anthropic Messages gateway. The sandbox, model and connected tools
+receive data needed for their work and have their own terms. Protect storage and
+review [data handling](docs/company-brain.md) before using internal information.
 
-```json
-"triggers": [
-  {"name": "standup", "type": "cron", "schedule": "0 9 * * MON-FRI", "prompt": "Post standup"},
-  {"name": "issue-triage", "type": "webhook", "path": "/triggers/gh",
-   "secret": "${GH_SECRET}", "prompt": "Triage: {{body.issue.title}}"},
-  {"name": "summarize-on-robot", "type": "reaction", "emoji": "robot_face",
-   "prompt": "Summarize {{message.text}}"}
-]
-```
+Start with one worker and persistent storage. The [comparison](docs/comparison.md)
+covers Claude Tag, Viktor, Grok Team Bots, OpenBot, Supermemory Company Brain,
+Centaur and OpenClaw. For runtime choices see [the migration guide](docs/faq-vs-managed-agents.md).
 
-Sub-hourly cron supported (Claude Code Routines enforces a 1-hour minimum).
-See [docs/triggers.md](docs/triggers.md) and [docs/managed-agents-interop.md](docs/managed-agents-interop.md)
-for the MA interop patterns.
+## Build on Sandstorm
 
-## Pick a starter
-
-| Starter             | Use when…                                                       | Aliases |
-| ------------------- | --------------------------------------------------------------- | ------- |
-| `general-assistant` | One flexible agent for mixed workflows                           |     |
-| `research-brief`    | Research a topic, compare options, support a decision            | `competitive-analysis` |
-| `document-analyst`  | Review transcripts, reports, PDFs, or decks                      |     |
-| `support-triage`    | Triage tickets into priorities, owners, next actions              | `issue-triage` |
-| `api-extractor`     | Crawl docs and draft an API summary + OpenAPI spec               | `docs-to-openapi` |
-| `security-audit`    | Structured security review with sub-agents and an OWASP skill    |     |
-| `code-review`       | Review GitHub PRs with the GitHub MCP, inline comments, CI logs | `pr-review` |
-
-`ds init --list` for the current catalog.
-
-## Add toolpacks
-
-```bash
-ds add --list                                   # bundled: linear, notion, firecrawl, exa, github
-ds add linear
-ds add github
-```
-
-For any MCP server not in the bundled catalog, `ds add --custom` wires it in
-one command without hand-editing `sandstorm.json` (v0.9.1):
-
-```bash
-ds add --custom hubspot --package @hubspot/mcp-server --env PRIVATE_APP_ACCESS_TOKEN
-ds add --custom zapier --package mcp-remote --arg https://mcp.zapier.app/mcp --env ZAPIER_MCP_TOKEN
-ds add --custom postgres --runtime uvx --package postgres-mcp --env DATABASE_URI
-```
-
-See [docs/custom-mcps.md](docs/custom-mcps.md) for npm / mcp-remote / uvx patterns
-and the trust-boundary note on running arbitrary MCP packages inside your sandbox.
-
-## Replay a run with a different model
-
-```bash
-ds replay <run_id> --model claude-haiku-4-5-20251001 --budget 0.05
-```
-
-Forks the original agent session so the replay starts with identical context but on a fresh
-branch. A fast, cheap way to A/B compare models or reproduce bug-report runs. Reports
-cost Δ, latency Δ, and turn-count Δ as a markdown table. Details in [docs/replay.md](docs/replay.md).
-
-## Install extras
-
-```bash
-pip install duvo-sandstorm                    # CLI + server
-pip install "duvo-sandstorm[client]"          # Async Python client
-pip install "duvo-sandstorm[slack]"           # Slack bot
-pip install "duvo-sandstorm[telemetry]"       # OpenTelemetry
-```
-
-TypeScript client source lives in [clients/typescript](clients/typescript/README.md) for
-repo-local workspace usage. It is not published to npm.
-
-## Deploy
-
-- **Railway**: one-click [template](deploy/railway.json), 30-second deploy
-- **Docker**: `Dockerfile` in repo root, `docker-compose.yml` for local
-- **Self-host**: `pipx install duvo-sandstorm && ds serve`
-- **Langfuse-bundled local stack**: `docker compose -f deploy/docker-compose.langfuse.yml up`
-
-## Docs
-
-- [Getting started](docs/getting-started.md)
-- [Comparison vs Managed Agents / Victor / others](docs/comparison.md)
-- [When to pick which (FAQ)](docs/faq-vs-managed-agents.md)
-- [Multi-LLM: GPT-5, Gemini, DeepSeek, Ollama, self-hosted](docs/multi-llm.md)
-- [Observability: Langfuse, Phoenix, Langsmith](docs/observability.md)
-- [Memory: `/remember`, `/forget`, persistence guarantees](docs/memory.md)
-- [Replay](docs/replay.md)
-- [Python client](docs/client.md) · [TypeScript client](clients/typescript/README.md)
-- [Configuration](docs/configuration.md) · [API reference](docs/api.md)
-- [Slack bot](docs/slack.md) · [Deployment](docs/deployment.md) · [OpenRouter](docs/openrouter.md)
-
-## Community
-
-If Sandstorm closes a gap for you, [star the repo](https://github.com/tomascupr/sandstorm)
-and [open an issue](https://github.com/tomascupr/sandstorm/issues) or
-[discussion](https://github.com/tomascupr/sandstorm/discussions) with your use case.
-We read every one.
+- **Configure** [Project settings](docs/configuration.md) · [Saved preferences](docs/memory.md) · [OpenRouter](docs/openrouter.md) · [Skills and triggers](examples/company-agent/README.md)
+- **Integrate** [HTTP and SSE](docs/api.md) · [Python](docs/client.md) · [TypeScript](clients/typescript/README.md) · [OpenBot and AG-UI](docs/openbot.md) · [Claude Managed Agents](docs/managed-agents-interop.md)
+- **Operate** [Deployment](docs/deployment.md) · [OpenTelemetry](docs/observability.md) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)

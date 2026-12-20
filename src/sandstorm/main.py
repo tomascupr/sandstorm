@@ -265,7 +265,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Sandstorm",
-    description="Run Claude Agent SDK in isolated E2B sandboxes. Stream results via SSE.",
+    description=(
+        "Run the Sandstorm company agent in an isolated E2B sandbox, stream results "
+        "over SSE, and inspect or stop work. Connect Slack for cited company knowledge."
+    ),
     version=__version__,
     lifespan=lifespan,
 )
