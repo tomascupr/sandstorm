@@ -17,8 +17,8 @@ _TIMEOUT = 90
 _TOOL = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}")
 # Fail closed when we can't show the requester the full action safely.
 _SENSITIVE = re.compile(
-    r"(?:password|passwd|secret|authorization|access[_-]?token|refresh[_-]?token|"
-    r'api[_-]?key|private[_-]?key|cookie|credentials?|bearer|"(?:auth|token)")'
+    r"(?:password|passwd|secret|authorization|access[ _-]?token|refresh[ _-]?token|"
+    r'api[ _-]?key|private[ _-]?key|cookie|credentials?|bearer|"(?:auth|token)")'
     r'["\s:=]|xox[baprs]-|sk-(?:ant-|proj-)|-----BEGIN [A-Z ]*PRIVATE KEY',
     re.I,
 )
@@ -55,6 +55,17 @@ def _preview(arguments: dict) -> str:
         )
         or "(No arguments)"
     )
+
+
+async def _status(client, channel: str, thread_ts: str, state: str) -> None:
+    """A missing session or older installation must never decide a tool call."""
+    try:
+        async with asyncio.timeout(2):
+            await client.agents_sessions_setStatus(
+                channel_id=channel, thread_ts=thread_ts, status=state
+            )
+    except Exception:
+        logger.debug("Approval status update unavailable")
 
 
 @dataclass(frozen=True)
@@ -118,6 +129,7 @@ class SlackApprovals:
             )
         ]
         stopped = asyncio.create_task(signal.wait())
+        delivered = False
         try:
             async with asyncio.timeout(_TIMEOUT):
                 await client.chat_postEphemeral(
@@ -129,6 +141,9 @@ class SlackApprovals:
                         {"type": "actions", "elements": buttons},
                     ],
                 )
+                delivered = True
+                if not signal.is_set() and not decision.done():
+                    await _status(client, channel, thread_ts, "suspended")
                 await asyncio.wait((decision, stopped), return_when=asyncio.FIRST_COMPLETED)
                 return not signal.is_set() and decision.result()
         except TimeoutError:
@@ -141,6 +156,12 @@ class SlackApprovals:
             decision.cancel()
             stopped.cancel()
             await asyncio.gather(stopped, return_exceptions=True)
+            if (
+                delivered
+                and not signal.is_set()
+                and not any(call.run_id == run_id for call in self.pending.values())
+            ):
+                await _status(client, channel, thread_ts, "processing")
 
     def resolve(self, body: dict, workspace: str) -> str | None:
         """Accept exactly one decision from the original Slack recipient while the run is live."""

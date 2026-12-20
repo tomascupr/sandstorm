@@ -2,7 +2,13 @@ _metadata:
   major_version: 1
 display_information:
   name: Sandstorm
-  description: Run AI agents in secure cloud sandboxes
+  description: A company agent for Slack. Find decisions, analyze files and turn plans into work.
+  long_description: >-
+    Sandstorm helps your team research questions, analyze files and execute approved work.
+    In public channels it joins, it learns topic labels and source links for decisions,
+    owners and processes. Use /brain to review, correct or forget them.
+    It uses keyword and semantic search on public messages you can access.
+    Semantic search requires Slack Pro, Business+ or Enterprise+ with AI search enabled.
   background_color: "#1a1a2e"
 features:
   bot_user:
@@ -10,20 +16,25 @@ features:
     always_online: true
   app_home:
     home_tab_enabled: true
-    messages_tab_enabled: false
+    messages_tab_enabled: true
     messages_tab_read_only_enabled: false
-  assistant_view:
-    assistant_description: "General-purpose AI agent powered by Claude — runs tasks in isolated sandboxes"
+    agent_tasks_enabled: true
+  agent_view:
+    agent_description: "Ask what your team decided, analyze a file or turn a discussion into a plan. Check the sources, follow progress and continue in this thread."
     suggested_prompts:
-      - title: Analyze a file
-        message: "Analyze the attached file..."
+      - title: Analyze a spreadsheet
+        message: "Find the biggest changes and outliers in the attached spreadsheet. Show how you checked the numbers."
       - title: Compare options
-        message: "Compare these competitor pages..."
-      - title: Draft content
-        message: "Draft a summary from this document..."
+        message: "Ask what I'm deciding, then compare the options with sources and recommend one."
+      - title: Build a rollout plan
+        message: "Help me turn a decision into a rollout plan with owners and checkpoints. Ask me what we decided first."
   slash_commands:
+    - command: /brain
+      description: Review decisions, owners and processes, or correct and forget entries
+      usage_hint: "[topic | correct ID text | forget ID | help]"
+      should_escape: false
     - command: /remember
-      description: Remember a personal fact for your future Sandstorm agent runs
+      description: Remember a personal fact for your DMs with Sandstorm
       usage_hint: "likes oat milk"
       should_escape: false
     - command: /team-remember
@@ -42,11 +53,11 @@ features:
       description: List the facts Sandstorm remembers (optional scope filter)
       should_escape: false
     - command: /model
-      description: Override the model used for this thread (ephemeral until restart)
-      usage_hint: "claude-haiku-4-5-20251001 | clear"
+      description: Set your model in this channel until the bot restarts
+      usage_hint: "sonnet | clear"
       should_escape: false
     - command: /cancel
-      description: Cancel the most recent in-flight run in this channel
+      description: Cancel your most recent active run in this channel
       should_escape: false
 oauth_config:
   scopes:
@@ -54,22 +65,32 @@ oauth_config:
       - app_mentions:read
       - assistant:write
       - chat:write
+      - channels:read
       - channels:history
-      - channels:join
       - groups:history
       - im:history
       - files:read
+      - files:write
       - reactions:read
       - reactions:write
       - users:read
       - commands
+      - search:read.public
+    bot_optional:
+      - search:read.public
 settings:
   event_subscriptions:
     bot_events:
       - app_mention
-      - assistant_thread_started
-      - assistant_thread_context_changed
+      - agent_session_stopped
+      - app_context_changed
       - message.im
+      - message.channels
+      - channel_shared
+      - channel_archive
+      - channel_deleted
+      - member_left_channel
+      - app_uninstalled
       - reaction_added
       - app_home_opened
   interactivity:

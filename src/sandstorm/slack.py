@@ -1,320 +1,70 @@
-"""Slack bot integration for Sandstorm — run agents via @mentions and DMs."""
+"""Slack event routing and per-thread sandbox lifecycle."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import contextlib
-import json
 import logging
 import os
 import re
 import time
 import uuid
-from collections.abc import Callable
+from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
 
+from . import cancellation, telemetry
 from .memory import memory_store
 from .models import QueryRequest
+from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
+from .slack_approvals import SlackApprovals
+from .slack_brain import SlackBrain
+from .slack_context import prepare_request
+from .slack_manifest import load_manifest
+from .slack_search import (
+    Evidence,
+    citation_block,
+    references,
+    search_enabled,
+    search_intent,
+    sensitive,
+)
+from .slack_stream import ActiveRun, SlackStream, metadata_blocks
 from .store import build_config_snapshot, run_store
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
 
 logger = logging.getLogger(__name__)
-
-# Max file size to download from Slack threads (50 MB)
-_MAX_FILE_SIZE = 50 * 1024 * 1024
-
-# Max sandbox pool entries (one per active thread)
-_MAX_SANDBOX_POOL = 1000
-
-# MIME prefixes treated as binary (downloaded as bytes, not text)
-_BINARY_MIME_PREFIXES = (
-    "image/",
-    "audio/",
-    "video/",
-    "application/pdf",
-    "application/zip",
-    "application/vnd.openxmlformats-",  # .xlsx, .docx, .pptx
-    "application/vnd.ms-",  # legacy .xls, .doc, .ppt
-    "application/msword",  # legacy .doc alternative
-    "application/x-7z-compressed",
-    "application/x-rar-compressed",
-    "application/x-tar",
-    "application/gzip",
-    "application/octet-stream",  # generic binary fallback
-)
+ThreadKey = tuple[str, str, str]
 
 
-# ── Metadata blocks ──────────────────────────────────────────────────────────
+def _tenant(context) -> str:
+    return context.get("enterprise_id") or context.get("team_id") or ""
 
 
-def _build_metadata_blocks(
-    run_id: str,
-    model: str | None,
-    cost_usd: float | None,
-    num_turns: int | None,
-    duration_secs: float | None,
-) -> list[dict]:
-    """Block Kit footer: context line (model|turns|cost|duration) + feedback buttons."""
-    parts = []
-    if model:
-        parts.append(f"Model: {model}")
-    if num_turns is not None:
-        parts.append(f"Turns: {num_turns}")
-    if cost_usd is not None:
-        parts.append(f"Cost: ${cost_usd:.4f}")
-    if duration_secs is not None:
-        parts.append(f"Duration: {duration_secs:.1f}s")
-
-    blocks: list[dict] = []
-    if parts:
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": " | ".join(parts)}],
-            }
-        )
-    blocks.append(
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "\U0001f44d Helpful"},
-                    "action_id": "sandstorm_feedback_positive",
-                    "value": run_id,
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "\U0001f44e Not helpful"},
-                    "action_id": "sandstorm_feedback_negative",
-                    "value": run_id,
-                },
-            ],
-        }
-    )
-    return blocks
+def _session_title(prompt: str) -> str:
+    # Titles are visible in the sidebar. Omit links, mentions and extra lines.
+    if sensitive(prompt):
+        return "Sandstorm"
+    title = re.sub(r"<[^>]*>|https?://\S+", "", prompt.partition("\n")[0])
+    return " ".join(title.split())[:100] or "Sandstorm"
 
 
-# ── Query builder ─────────────────────────────────────────────────────────────
-
-
-def _build_query_request(
-    prompt: str,
-    files: dict[str, str] | None = None,
-    team_id: str | None = None,
-    user_id: str | None = None,
-    model: str | None = None,
-    channel_id: str | None = None,
-) -> QueryRequest:
-    """Build QueryRequest from prompt, deferring model/timeout to sandstorm.json.
-
-    When team_id/user_id/channel_id are passed, the server-side memory
-    injection in config._build_agent_config scopes the three-level memory
-    (team + channel + user) appropriately.
-
-    API keys resolved by QueryRequest.resolve_api_keys() as usual.
-    """
-    return QueryRequest(
-        prompt=prompt,
-        model=model,
-        timeout=None,
-        files=files,
-        output_format={},  # Slack is conversational — skip structured output
-        anthropic_api_key=None,
-        e2b_api_key=None,
-        openrouter_api_key=None,
-        max_turns=None,
-        team_id=team_id,
-        user_id=user_id,
-        channel_id=channel_id,
-    )
-
-
-# ── Thread helpers ────────────────────────────────────────────────────────────
-
-
-async def _fetch_thread_messages(client, channel: str, thread_ts: str) -> list[dict]:
-    """Fetch all messages in a thread via conversations_replies().
-
-    Uses cursor-based pagination to handle threads with >200 messages.
-    Returns the raw messages list, or [] on error.
-    """
-    try:
-        messages: list[dict] = []
-        cursor = None
-        while True:
-            kwargs: dict = {"channel": channel, "ts": thread_ts, "limit": 200}
-            if cursor:
-                kwargs["cursor"] = cursor
-            result = await client.conversations_replies(**kwargs)
-            messages.extend(result.get("messages", []))
-            cursor = result.get("response_metadata", {}).get("next_cursor")
-            if not cursor:
-                break
-        return messages
-    except Exception:
-        logger.warning("Failed to fetch thread replies", exc_info=True)
-        return []
-
-
-async def _resolve_user_names(client, messages: list[dict], bot_user_id: str) -> dict[str, str]:
-    """Resolve Slack user IDs to display names.
-
-    Returns {uid: display_name} mapping. Falls back to uid on API error.
-    Uses asyncio.gather() to resolve all users concurrently.
-    """
-    uids = {
-        msg.get("user", "")
-        for msg in messages
-        if msg.get("user") and msg.get("user") != bot_user_id
-    }
-
-    async def _resolve(uid: str) -> tuple[str, str]:
-        try:
-            resp = await client.users_info(user=uid)
-            profile = resp.get("user", {}).get("profile", {})
-            return uid, profile.get("display_name") or profile.get("real_name") or uid
-        except Exception:
-            logger.warning("Failed to resolve user name for %s", uid)
-            return uid, uid
-
-    results = await asyncio.gather(*(_resolve(uid) for uid in uids))
-    return dict(results)
-
-
-def _gather_thread_context(
-    messages: list[dict], bot_user_id: str, *, user_names: dict[str, str] | None = None
-) -> str:
-    """Format thread messages into a context string.
-
-    Includes bot's own messages (prefixed [Sandstorm]) for conversational
-    continuity. Includes file names/types for user messages.
-    Returns formatted string like:
-      [Alice] Hey, this CSV has duplicate rows...
-      [Alice] [attached: data.csv (text/csv, 15KB)]
-      [Bob] @Sandstorm deduplicate this CSV...
-      [Sandstorm] Here's my analysis of the data...
-    """
-    lines: list[str] = []
-    for msg in messages:
-        user = msg.get("user", "unknown")
-        text = msg.get("text", "").strip()
-
-        # Include bot's own messages for conversational continuity
-        if user == bot_user_id:
-            if text:
-                lines.append(f"[Sandstorm] {text}")
-            continue  # skip file attachments from bot
-
-        display = user_names.get(user, user) if user_names else user
-
-        if text:
-            lines.append(f"[{display}] {text}")
-
-        # Note attached files
-        for f in msg.get("files", []):
-            name = f.get("name", "unknown")
-            mimetype = f.get("mimetype", "unknown")
-            size = f.get("size", 0)
-            size_kb = size / 1024
-            lines.append(f"[{display}] [attached: {name} ({mimetype}, {size_kb:.0f}KB)]")
-
-    return "\n".join(lines)
-
-
-# ── File handling ─────────────────────────────────────────────────────────────
-
-
-def _unique_filename(name: str, seen: set[str]) -> str:
-    """Return a unique filename, appending _1, _2, etc. for duplicates."""
-    if name not in seen:
-        seen.add(name)
-        return name
-    stem, dot, ext = name.rpartition(".")
-    if not dot:
-        stem, ext = name, ""
-    for i in range(1, 100):
-        candidate = f"{stem}_{i}.{ext}" if ext else f"{stem}_{i}"
-        if candidate not in seen:
-            seen.add(candidate)
-            return candidate
-    return name  # fallback
-
-
-async def _download_thread_files(
-    client, messages: list[dict], bot_user_id: str
-) -> tuple[dict[str, str], dict[str, bytes]]:
-    """Download files shared in the thread.
-
-    Returns (text_files, binary_files):
-      - text_files: {filename: str_content} for QueryRequest.files
-      - binary_files: {filename: bytes_content} for sandbox upload
-    Skips files > 50MB.
-    """
-    try:
-        import aiohttp
-    except ImportError:
-        logger.warning("aiohttp not available for file downloads")
-        return {}, {}
-
-    text_files: dict[str, str] = {}
-    binary_files: dict[str, bytes] = {}
-    seen: set[str] = set()
-
-    headers = {"Authorization": f"Bearer {client.token}"}
-    async with aiohttp.ClientSession(headers=headers) as session:
-        for msg in messages:
-            if msg.get("user") == bot_user_id:
-                continue
-
-            for f in msg.get("files", []):
-                raw_name = f.get("name", "unknown")
-                name = _unique_filename(raw_name, seen)
-                mimetype = f.get("mimetype", "")
-                size = f.get("size", 0)
-                is_binary = any(mimetype.startswith(prefix) for prefix in _BINARY_MIME_PREFIXES)
-
-                # Skip large files
-                if size > _MAX_FILE_SIZE:
-                    logger.warning("Skipping large file: %s (%d bytes)", name, size)
-                    continue
-
-                url = f.get("url_private_download") or f.get("url_private")
-                if not url:
-                    continue
-
-                # Text files: try files_info API first (returns content directly)
-                if not is_binary:
-                    try:
-                        resp = await client.files_info(file=f["id"])
-                        content_resp = resp.get("content")
-                        if content_resp:
-                            text_files[name] = content_resp
-                            continue
-                    except Exception:
-                        pass
-
-                # Download via URL with bot token auth
-                try:
-                    async with session.get(url) as resp:
-                        if resp.status == 200:
-                            if is_binary:
-                                binary_files[name] = await resp.read()
-                            else:
-                                text_files[name] = await resp.text()
-                        else:
-                            logger.warning("Failed to download %s: HTTP %d", name, resp.status)
-                except Exception:
-                    logger.warning("Failed to download file: %s", name, exc_info=True)
-
-    return text_files, binary_files
-
-
-# ── Event mapping / streaming bridge ──────────────────────────────────────────
+def _failure_notice(run_id: str, error: str) -> str:
+    if error == "cancelled by user":
+        return "Stopped this run."
+    reason = {
+        "error_max_turns": "I reached the turn limit.",
+        "error_max_budget_usd": "I reached the spending limit.",
+        "error_max_structured_output_retries": "I couldn't format a valid result.",
+        "Agent stopped without a result": "The agent stopped before returning a result.",
+        "source_changed": "I couldn't reverify the sources. Ask again for the latest information.",
+    }.get(error, "I couldn't finish this task.")
+    return f"{reason} Check the run log for {run_id} before trying again."
 
 
 async def _stream_to_slack(
@@ -324,220 +74,334 @@ async def _stream_to_slack(
     client,
     channel: str,
     thread_ts: str,
-    set_status: Callable | None = None,
     *,
     keep_alive: bool = False,
     sandbox_id: str | None = None,
     sandbox_id_out: list[str] | None = None,
     binary_files: dict[str, bytes] | None = None,
-) -> dict:
-    """Core bridge: consume run_agent_in_sandbox() -> stream to Slack.
-
-    Args:
-        streamer: Chat stream object from client.chat_stream()
-        set_status: Optional async callable (only in Assistant context).
-        Returns metadata dict {model, cost_usd, num_turns, duration_secs, error}.
-    """
-    metadata: dict = {
-        "model": None,
-        "cost_usd": None,
-        "num_turns": None,
-        "duration_secs": None,
-        "error": None,
-        "agent_session_id": None,
-    }
-
-    start = time.monotonic()
-    stopped = False
-    has_streamed_text = False
-
+    active: ActiveRun | None = None,
+    workspace_id: str | None = None,
+    original_prompt: str | None = None,
+    warnings: list[str] | None = None,
+    approvals: SlackApprovals | None = None,
+    brain: SlackBrain | None = None,
+    sources: list[Evidence] | None = None,
+    source_event: dict | None = None,
+    shared: bool = False,
+) -> RunOutcome:
+    """Consume to exhaustion so files and sandbox cleanup after result are honored."""
+    active = active or ActiveRun(run_id, thread_ts)
+    output = SlackStream(
+        client,
+        streamer,
+        channel=channel,
+        thread_ts=thread_ts,
+        team_id=workspace_id or request.team_id,
+        user_id=request.user_id,
+        active=active,
+    )
+    # Keep the requester's prompt, excluding thread history and attachment bodies.
+    recorded = original_prompt or request.prompt
+    if sensitive(recorded):
+        recorded = "[sensitive Slack request]"
     run_store.create(
         id=run_id,
-        prompt=request.prompt,
+        prompt=recorded,
+        raw_prompt="" if recorded.startswith(("[reaction: ", "[sensitive Slack")) else None,
         model=request.model,
-        files_count=len(request.files) if request.files else 0,
-        raw_prompt=request.prompt,
+        files_count=len(request.files or {}) + len(binary_files or {}),
         team_id=request.team_id,
         user_id=request.user_id,
         channel_id=channel,
         thread_ts=thread_ts,
-        sandbox_id=sandbox_id,
+        slack_workspace_id=workspace_id,
+        slack_shared=shared,
         config_snapshot=build_config_snapshot(
             {
                 "model": request.model,
                 "allowed_tools": request.allowed_tools,
                 "timeout": request.timeout,
-                "files": request.files,
+                "max_turns": request.max_turns,
             }
         ),
     )
-
+    outcome = RunOutcome(model=request.model)
+    sandbox_ids = sandbox_id_out if sandbox_id_out is not None else []
+    notices = list(warnings or [])
+    uploaded = 0
+    controls: dict = {}
     try:
+        if sources:
+            controls["transient_context"] = references(sources)
+        elif approvals and approvals.rules:
+            if not workspace_id or not request.user_id:
+                raise ValueError("Missing requester for tool approvals")
+            controls["approval_tools"] = approvals.rules
+            controls["approve_tool"] = partial(
+                approvals.request,
+                client=client,
+                workspace=workspace_id,
+                channel=channel,
+                thread_ts=thread_ts,
+                user=request.user_id,
+                run_id=run_id,
+            )
         async for line in run_agent_in_sandbox(
             request,
             run_id,
             keep_alive=keep_alive,
             sandbox_id=sandbox_id,
-            sandbox_id_out=sandbox_id_out,
+            sandbox_id_out=sandbox_ids,
             binary_files=binary_files,
+            **controls,
         ):
-            try:
-                event = json.loads(line)
-            except (json.JSONDecodeError, TypeError):
+            event = outcome.consume(line)
+            if cancellation.is_cancelled(run_id) or outcome.error:
                 continue
-
-            event_type = event.get("type")
-            logger.info("[%s] Event: %s", run_id, event_type)
-
-            if event_type == "system" and event.get("subtype") == "init":
-                model = event.get("model")
-                metadata["model"] = model
-                # Captured so the next message in this thread can resume the session
-                metadata["agent_session_id"] = (
-                    event.get("session_id") or metadata["agent_session_id"]
-                )
-                if set_status:
-                    await set_status(f"Running agent on {model}...")
-
-            elif event_type == "assistant":
-                message = event.get("message", {})
-                for block in message.get("content", []):
-                    if block.get("type") == "text":
-                        text = block["text"]
-                        if text:
-                            prefix = "\n\n" if has_streamed_text else ""
-                            try:
-                                await streamer.append(markdown_text=prefix + text)
-                                has_streamed_text = True
-                                logger.info("[%s] Streamed %d chars", run_id, len(text))
-                            except Exception:
-                                logger.error("[%s] streamer.append failed", run_id, exc_info=True)
-                    elif block.get("type") == "tool_use":
-                        tool_name = block.get("name", "unknown")
-                        logger.info("[%s] Tool: %s", run_id, tool_name)
-                        if set_status:
-                            await set_status(f"Using {tool_name}...")
-                        else:
-                            try:
-                                await streamer.append(
-                                    markdown_text=f"\n_:hammer_and_wrench: {tool_name}_\n"
-                                )
-                                has_streamed_text = True
-                            except Exception:
-                                logger.error(
-                                    "[%s] streamer.append (tool crumb) failed",
-                                    run_id,
-                                    exc_info=True,
-                                )
-
-            elif event_type == "result":
-                cost = event.get("total_cost_usd")
-                metadata["cost_usd"] = cost if cost is not None else event.get("cost_usd")
-                metadata["num_turns"] = event.get("num_turns")
-                metadata["duration_secs"] = round(time.monotonic() - start, 1)
-                metadata["model"] = event.get("model") or metadata["model"]
-                logger.info(
-                    "[%s] Result: turns=%s cost=%s",
-                    run_id,
-                    metadata["num_turns"],
-                    metadata["cost_usd"],
-                )
-
-                footer_blocks = _build_metadata_blocks(
-                    run_id,
-                    metadata["model"],
-                    metadata["cost_usd"],
-                    metadata["num_turns"],
-                    metadata["duration_secs"],
-                )
+            if sources:
+                # Only release the final synthesis. Its sources may have changed mid-run.
+                if event.get("type") != "result":
+                    continue
+                async with asyncio.timeout(12):
+                    if not brain or not await brain.still_visible(
+                        client,
+                        workspace_id or "",
+                        request.user_id or "",
+                        sources,
+                        event=source_event,
+                        prompt=original_prompt or "",
+                    ):
+                        outcome.error = "source_changed"
+                        continue
+                if not cancellation.is_cancelled(run_id):
+                    await output.consume(event)
+            elif event.get("type") == "file" and event.get("data"):
                 try:
-                    await streamer.stop(blocks=footer_blocks)
-                    stopped = True
-                    logger.info("[%s] Stream stopped with footer", run_id)
-                except Exception:
-                    logger.error("[%s] streamer.stop failed", run_id, exc_info=True)
-
-                # Some SDK versions also surface session_id on the result event
-                metadata["agent_session_id"] = (
-                    event.get("session_id") or metadata["agent_session_id"]
-                )
-                if metadata["agent_session_id"] is None:
-                    logger.info(
-                        "[%s] No agent_session_id captured — next thread message "
-                        "will not resume the session",
-                        run_id,
+                    name = event.get("name") or "file"
+                    await client.files_upload_v2(
+                        channel=channel,
+                        thread_ts=thread_ts,
+                        file=base64.b64decode(event["data"], validate=True),
+                        filename=name,
+                        title=event.get("relative_path") or name,
                     )
-                run_store.complete(
-                    run_id,
-                    cost_usd=metadata["cost_usd"],
-                    num_turns=metadata["num_turns"],
-                    duration_secs=metadata["duration_secs"],
-                    model=metadata["model"],
-                    agent_session_id=metadata["agent_session_id"],
-                )
-
-            elif event_type == "error":
-                error_msg = event.get("error", "Unknown error")
-                metadata["error"] = error_msg
-                metadata["duration_secs"] = round(time.monotonic() - start, 1)
-                logger.error("[%s] Agent error: %s", run_id, error_msg)
-
-                try:
-                    await streamer.append(markdown_text=f"\n:warning: Error: {error_msg}")
-                    await streamer.stop()
-                    stopped = True
+                    uploaded += 1
                 except Exception:
-                    logger.error("[%s] streamer.stop (error) failed", run_id, exc_info=True)
-
-                run_store.fail(run_id, error_msg, metadata["duration_secs"])
-
-            elif event_type == "file":
-                file_name = event.get("name", "file")
-                file_title = event.get("relative_path") or file_name
-                file_data_b64 = event.get("data")
-                if file_data_b64:
-                    try:
-                        file_data = base64.b64decode(file_data_b64)
-                        await client.files_upload_v2(
-                            channel=channel,
-                            thread_ts=thread_ts,
-                            content=file_data,
-                            filename=file_name,
-                            title=file_title,
-                        )
-                        logger.info(
-                            "[%s] Uploaded file %s (%d bytes)",
-                            run_id,
-                            file_title,
-                            len(file_data),
-                        )
-                    except Exception:
-                        logger.error(
-                            "[%s] Failed to upload %s to Slack",
-                            run_id,
-                            file_name,
-                            exc_info=True,
-                        )
-
-            # Skip user, stderr, warning events (log server-side only)
-            elif event_type in ("user", "stderr", "warning"):
-                logger.debug("[%s] %s", run_id, event_type)
-
+                    logger.warning("[%s] Slack upload failed", run_id)
+                    notices.append("I couldn't upload an output file. Check files:write.")
+            elif event.get("code") == "sandbox_expired":
+                notices.append("The previous sandbox expired. I started a new one.")
+            else:
+                await output.consume(event)
+    except asyncio.CancelledError:
+        outcome.error = "Worker stopped"
+        raise
     except Exception as exc:
-        metadata["error"] = str(exc)
-        metadata["duration_secs"] = round(time.monotonic() - start, 1)
-        logger.error("[%s] Stream error: %s", run_id, exc, exc_info=True)
-        run_store.fail(run_id, str(exc), metadata["duration_secs"])
+        # Never echo an SDK error, tool payload or validation dump to a channel.
+        logger.error("[%s] Slack agent execution failed (%s)", run_id, type(exc).__name__)
+        outcome.error = type(exc).__name__
     finally:
-        # Always stop the streamer to avoid dangling streams in Slack
-        if not stopped:
-            with contextlib.suppress(Exception):
-                await streamer.stop()
+        if cancellation.is_cancelled(run_id):
+            outcome.error = "cancelled by user"
+        duration = outcome.finish(
+            run_store, run_id, sandbox_id=sandbox_ids[0] if sandbox_ids and not sources else None
+        )
 
-    return metadata
+    blocks = None
+    if outcome.error:
+        notices = [_failure_notice(run_id, outcome.error)]
+    else:
+        if not output.has_text:
+            notices.insert(0, "Files attached." if uploaded else "No text or files returned.")
+        blocks = metadata_blocks(
+            run_id, outcome.model, outcome.cost_usd, outcome.num_turns, duration
+        )
+        if sources:
+            blocks.insert(0, citation_block(sources))
+    await output.finish(blocks, "\n".join(dict.fromkeys(notices))[:2000])
+    return outcome
 
 
-# ── App factory ───────────────────────────────────────────────────────────────
+class SlackAgent:
+    """Serialize a single Slack thread, allowing unrelated threads to run in parallel."""
+
+    def __init__(self) -> None:
+        # Owners and waiters hold a strong reference. No active lock can be evicted.
+        self.locks: WeakValueDictionary[ThreadKey, asyncio.Lock] = WeakValueDictionary()
+        self.active: dict[ThreadKey, ActiveRun] = {}
+        self.models: dict[tuple[str, str, str], str] = {}
+        self.approvals = SlackApprovals()
+        self.brain = SlackBrain()
+
+    def stop(self, event: dict, context) -> None:
+        key = (context.get("team_id"), event.get("channel", ""), event.get("thread_ts", ""))
+        active = self.active.get(key)
+        if not active or not event.get("user") or active.stopped_by:
+            return
+        # A delayed stop for a previous message must not kill its successor.
+        timestamps = event.get("streaming_message_ts") or []
+        if active.stream_ts and timestamps and active.stream_ts not in timestamps:
+            return
+        if event.get("event_ts") and Decimal(event["event_ts"]) < Decimal(active.event_ts):
+            return
+        if cancellation.request_cancellation(active.run_id):
+            active.stopped_by = event["user"]
+
+    async def turn(
+        self,
+        event: dict,
+        client,
+        context,
+        *,
+        prompt: str,
+        user_id: str,
+        shared: bool,
+        trigger_ts: str | None = None,
+        reaction: str | None = None,
+    ) -> None:
+        tenant = _tenant(context)
+        workspace = context.get("team_id")
+        if not tenant or not workspace or not user_id or not event.get("ts"):
+            return
+        channel = event["channel"]
+        thread_ts = event.get("thread_ts") or event["ts"]
+        key = (workspace, channel, thread_ts)
+        thread = {"channel": channel, "thread_ts": thread_ts}
+        session = {"channel_id": channel, "thread_ts": thread_ts}
+        lock = self.locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            run_id = uuid.uuid4().hex[:12]
+            active = ActiveRun(run_id, trigger_ts or event["ts"], requested_by=user_id)
+            self.active[key] = active
+            cancelled = cancellation.register_run(run_id)
+            using_reaction = False
+            try:
+                try:
+                    await client.agents_sessions_setStatus(
+                        **session,
+                        status="processing",
+                        initiator_user_id=user_id,
+                        title=f"Reaction · {reaction}" if reaction else _session_title(prompt),
+                    )
+                except Exception:
+                    # Older installs can still signal work with a reaction.
+                    with contextlib.suppress(Exception):
+                        await client.reactions_add(
+                            channel=channel, timestamp=event["ts"], name="eyes"
+                        )
+                        using_reaction = True
+                warnings: list[str] = []
+
+                async def prepare_turn():
+                    # Explicit search is read-only. For normal follow-ups, prior files
+                    # count too, so a question about a report can still use the tools.
+                    _, explicit = search_intent(prompt, files=bool(event.get("files")))
+                    request, binary = await prepare_request(
+                        client,
+                        event=event,
+                        prompt=prompt,
+                        team_id=tenant,
+                        user_id=user_id,
+                        bot_user_id=context.get("bot_user_id", ""),
+                        thread_ts=thread_ts,
+                        model_override=self.models.get((tenant, channel, user_id)),
+                        shared=shared,
+                        warnings=warnings,
+                        read_files=not explicit or bool(reaction),
+                    )
+                    sources = []
+                    if (
+                        not reaction
+                        and event.get("type") in ("message", "app_mention")
+                        and not (binary or request.files)
+                    ):
+                        sources = await self.brain.lookup(
+                            client, workspace, event, prompt, shared=shared
+                        )
+                    return (request, binary), sources
+
+                work = asyncio.create_task(prepare_turn())
+                stopped = asyncio.create_task(cancelled.wait())
+                try:
+                    await asyncio.wait((work, stopped), return_when=asyncio.FIRST_COMPLETED)
+                    if cancelled.is_set():
+                        return
+                    (request, binary), sources = work.result()
+                    if sources is None:
+                        return
+                finally:
+                    stopped.cancel()
+                    work.cancel()
+                    await asyncio.gather(stopped, work, return_exceptions=True)
+                # Resolve BOTH IDs inside the lock. A queued reply must see its predecessor.
+                prior = run_store.find_thread_session(tenant, channel, thread_ts)
+                if prior and (
+                    prior.slack_workspace_id != workspace
+                    or prior.slack_shared != shared
+                    or prior.user_id != user_id
+                    or sources
+                ):
+                    prior = None
+                if sources:
+                    request.allowed_tools = []
+                sandbox_id = prior.sandbox_id if prior else None
+                if prior and sandbox_id:
+                    request.resume = prior.agent_session_id
+                streamer = await client.chat_stream(
+                    **thread,
+                    recipient_team_id=workspace,
+                    recipient_user_id=user_id,
+                    task_display_mode="plan",
+                    buffer_size=1,
+                )
+                with telemetry.get_tracer().start_as_current_span(
+                    "slack.turn", attributes={"sandstorm.request_id": run_id}
+                ) as span:
+                    result = await _stream_to_slack(
+                        request,
+                        run_id,
+                        streamer,
+                        client,
+                        channel,
+                        thread_ts,
+                        keep_alive=not sources,
+                        sandbox_id=sandbox_id,
+                        binary_files=binary or None,
+                        active=active,
+                        workspace_id=workspace,
+                        original_prompt=f"[reaction: {reaction}]" if reaction else prompt,
+                        warnings=warnings,
+                        approvals=self.approvals,
+                        brain=self.brain,
+                        sources=sources,
+                        source_event=event if sources else None,
+                        shared=shared,
+                    )
+                    if result.error:
+                        telemetry.set_span_error(span, RuntimeError("Slack agent run failed"))
+            except Exception as exc:
+                logger.error(
+                    "[%s] Could not process Slack request (%s)", run_id, type(exc).__name__
+                )
+                if not cancelled.is_set():
+                    await client.chat_postMessage(
+                        **thread,
+                        text=f"I couldn't process this request. Check the bot logs for {run_id}.",
+                    )
+            finally:
+                cancellation.unregister_run(run_id)
+                self.active.pop(key, None)
+                with contextlib.suppress(Exception):
+                    await client.agents_sessions_setStatus(**session, status="active")
+                if using_reaction:
+                    with contextlib.suppress(Exception):
+                        await client.reactions_remove(
+                            channel=channel, timestamp=event["ts"], name="eyes"
+                        )
+                if active.stopped_by:
+                    await client.chat_postMessage(
+                        **thread, text=f"Stopped at <@{active.stopped_by}>'s request."
+                    )
 
 
 def create_slack_app(
@@ -546,357 +410,203 @@ def create_slack_app(
     signing_secret: str | None = None,
     process_before_response: bool = False,
 ) -> AsyncApp:
-    """Create and configure the Slack Bolt AsyncApp."""
+    """Create a Bolt app for a single installation and a long-lived event loop."""
     from slack_bolt.async_app import AsyncApp
-    from slack_bolt.middleware.assistant.async_assistant import AsyncAssistant
+    from slack_bolt.response import BoltResponse
 
-    token = bot_token or os.environ.get("SLACK_BOT_TOKEN")
     app = AsyncApp(
-        token=token,
-        signing_secret=signing_secret,
+        token=bot_token or os.environ.get("SLACK_BOT_TOKEN"),
+        signing_secret=signing_secret or os.environ.get("SLACK_SIGNING_SECRET"),
         process_before_response=process_before_response,
     )
+    agent = SlackAgent()
+    seen: dict[str, float] = {}
+    suggestions = load_manifest()["features"]["agent_view"]["suggested_prompts"]
 
-    # Sandbox reuse pool: (team_id, channel, thread_ts) -> (sandbox_id, lock).
-    # Lock serializes concurrent @mentions in the same thread.
-    _sandbox_pool: dict[tuple[str, str, str], tuple[str | None, asyncio.Lock]] = {}
+    def already_seen(event_id: str) -> bool:
+        now = time.monotonic()
+        while seen and now - next(iter(seen.values())) > 900:
+            seen.pop(next(iter(seen)))
+        if event_id in seen:
+            return True
+        if len(seen) >= 4096:
+            seen.pop(next(iter(seen)))
+        seen[event_id] = now
+        return False
 
-    # Per-user-per-channel model override from /model. In-memory only:
-    # intentionally lost on restart so overrides don't outlive the process.
-    _thread_model_overrides: dict[tuple[str, str, str], str] = {}
+    @app.middleware
+    async def deduplicate_events(body, next):
+        # Bolt verifies HTTP signatures before user middleware, including on retries.
+        if body.get("event_id") and already_seen(body["event_id"]):
+            return BoltResponse(status=200, body="")
+        return await next()
 
-    # ── Shared helpers (close over _sandbox_pool) ──
-
-    async def _prepare_prompt(
-        client,
-        channel: str,
-        thread_ts: str,
-        bot_user_id: str,
-        prompt: str,
-        team_id: str | None = None,
-        user_id: str | None = None,
-    ) -> tuple[QueryRequest, dict[str, bytes]]:
-        """Fetch thread context, resolve names, download files, build request."""
-        messages = await _fetch_thread_messages(client, channel, thread_ts)
-        user_names = await _resolve_user_names(client, messages, bot_user_id)
-        thread_context = _gather_thread_context(messages, bot_user_id, user_names=user_names)
-        text_files, binary_files = await _download_thread_files(client, messages, bot_user_id)
-
-        full_prompt = prompt
-        if thread_context:
-            full_prompt = f"Thread context:\n{thread_context}\n\nUser request: {prompt}"
-
-        all_files = list(text_files.keys()) + list(binary_files.keys())
-        if all_files:
-            file_list = "\n".join(f"- /home/user/{f}" for f in all_files)
-            full_prompt += f"\n\nFiles available in your working directory:\n{file_list}"
-
-        model_override = _thread_model_overrides.get(
-            (team_id or "", channel, f"user:{user_id or ''}")
-        )
-        # Per-channel overlay (model / starter / allowed_tools). Explicit user
-        # overrides via /model still win because they are applied afterwards.
-        from .channels import resolve_channel_config
-        from .config import load_sandstorm_config
-
-        overlay = resolve_channel_config(load_sandstorm_config(), channel)
-        overlay_model = overlay.get("model") if overlay else None
-        overlay_allowed_tools = overlay.get("allowed_tools") if overlay else None
-        request = _build_query_request(
-            full_prompt,
-            text_files or None,
-            team_id=team_id,
+    async def on_request(event, client, context, body):
+        user_id = event.get("user")
+        bot_user_id = context.get("bot_user_id")
+        if (
+            not user_id
+            or event.get("bot_id")
+            or event.get("app_id")
+            or user_id == bot_user_id
+            or event.get("subtype") not in (None, "file_share", "thread_broadcast")
+            or not event.get("channel")
+            or not event.get("ts")
+        ):
+            return
+        prompt = (event.get("text") or "").strip()
+        if bot_user_id:
+            prompt = re.sub(rf"<@{re.escape(bot_user_id)}(?:\|[^>]*)?>", "", prompt).strip()
+        if not prompt:
+            if not event.get("files"):
+                await client.chat_postMessage(
+                    channel=event["channel"],
+                    thread_ts=event.get("thread_ts") or event["ts"],
+                    text="Tell me what you'd like me to do in this thread.",
+                )
+                return
+            prompt = "Summarize the attached files and highlight anything that needs attention."
+        await agent.turn(
+            event,
+            client,
+            context,
+            prompt=prompt,
             user_id=user_id,
-            model=model_override or overlay_model,
-            channel_id=channel,
+            shared=bool(body.get("is_ext_shared_channel") or event.get("is_ext_shared_channel")),
         )
-        if overlay_allowed_tools is not None and request.allowed_tools is None:
-            request.allowed_tools = list(overlay_allowed_tools)
-
-        prior_run = run_store.find_thread_session(team_id, channel, thread_ts)
-        if prior_run and prior_run.agent_session_id:
-            request.resume = prior_run.agent_session_id
-
-        return request, binary_files
-
-    async def _run_in_sandbox_pool(
-        *,
-        request: QueryRequest,
-        run_id: str,
-        client,
-        channel: str,
-        thread_ts: str,
-        context,
-        user_id: str,
-        binary_files: dict[str, bytes],
-        set_status: Callable | None = None,
-    ) -> dict:
-        """Run agent with sandbox reuse, pool management, and eviction."""
-        tenant = context.get("enterprise_id") or context.get("team_id") or ""
-        key = (tenant, channel, thread_ts)
-        if key not in _sandbox_pool:
-            # Cold start (or server restart). Look up the prior Run for this
-            # thread and resume its paused sandbox if it still exists; E2B's
-            # connect() auto-resumes. On failure the generic reuse-error path
-            # handles the fallback.
-            prior = run_store.find_thread_session(tenant, channel, thread_ts)
-            initial_id = prior.sandbox_id if prior else None
-            _sandbox_pool[key] = (initial_id, asyncio.Lock())
-        _, lock = _sandbox_pool[key]
-
-        async with lock:
-            existing_sandbox_id = _sandbox_pool[key][0]
-            sandbox_id_out: list[str] = []
-            reuse_succeeded = False
-            if existing_sandbox_id:
-                logger.info(
-                    "[%s] Reusing sandbox %s for thread %s",
-                    run_id,
-                    existing_sandbox_id,
-                    thread_ts,
-                )
-                streamer = await client.chat_stream(
-                    channel=channel,
-                    thread_ts=thread_ts,
-                    recipient_team_id=context.get("team_id"),
-                    recipient_user_id=user_id,
-                )
-                metadata = await _stream_to_slack(
-                    request,
-                    run_id,
-                    streamer,
-                    client,
-                    channel,
-                    thread_ts,
-                    set_status=set_status,
-                    keep_alive=True,
-                    sandbox_id=existing_sandbox_id,
-                    binary_files=binary_files or None,
-                )
-                reuse_succeeded = not metadata.get("error")
-                if not reuse_succeeded:
-                    _sandbox_pool[key] = (None, lock)
-                    logger.warning(
-                        "[%s] Sandbox %s failed, creating new",
-                        run_id,
-                        existing_sandbox_id,
-                    )
-
-            if not reuse_succeeded:
-                if existing_sandbox_id:
-                    # Fresh run_id for the retry — the failed reuse attempt
-                    # already recorded its own run entry and Slack message.
-                    run_id = uuid.uuid4().hex[:8]
-
-                streamer = await client.chat_stream(
-                    channel=channel,
-                    thread_ts=thread_ts,
-                    recipient_team_id=context.get("team_id"),
-                    recipient_user_id=user_id,
-                )
-                metadata = await _stream_to_slack(
-                    request,
-                    run_id,
-                    streamer,
-                    client,
-                    channel,
-                    thread_ts,
-                    set_status=set_status,
-                    keep_alive=True,
-                    sandbox_id_out=sandbox_id_out,
-                    binary_files=binary_files or None,
-                )
-                new_id = sandbox_id_out[0] if sandbox_id_out else None
-                _sandbox_pool.pop(key, None)
-                _sandbox_pool[key] = (new_id, lock)
-
-        # Evict oldest entries if pool is too large
-        while len(_sandbox_pool) > _MAX_SANDBOX_POOL:
-            oldest_key = next(iter(_sandbox_pool))
-            evicted_id, _ = _sandbox_pool.pop(oldest_key)
-            if evicted_id:
-                logger.debug(
-                    "Evicted sandbox %s from pool (will auto-expire)",
-                    evicted_id,
-                )
-
-        return metadata
-
-    # ── 1. @mention handler — primary interaction in channels ──
 
     @app.event("app_mention")
-    async def handle_mention(event, client, say, context):
-        channel = event["channel"]
-        thread_ts = event.get("thread_ts", event["ts"])
-        user_id = event["user"]
-        bot_user_id = context["bot_user_id"]
+    async def handle_mention(event, client, context, body):
+        await on_request(event, client, context, body)
 
-        # Extract prompt (strip @mention)
-        raw_text = event.get("text", "")
-        prompt = re.sub(r"<@[A-Z0-9]+>", "", raw_text).strip()
-        if not prompt:
-            await say(text="Mention me with a task!", thread_ts=thread_ts)
+    @app.event("message")
+    async def handle_message(event, client, context, body):
+        if event.get("channel_type") == "im" or event.get("channel", "").startswith("D"):
+            await on_request(event, client, context, body)
+        else:
+            try:
+                await agent.brain.observe(
+                    client,
+                    event,
+                    context.get("team_id"),
+                    shared=bool(
+                        body.get("is_ext_shared_channel") or event.get("is_ext_shared_channel")
+                    ),
+                    bot=context.get("bot_user_id"),
+                )
+            except Exception as exc:
+                logger.warning("Skipped Slack knowledge event (%s)", type(exc).__name__)
+
+    @app.event(
+        re.compile(
+            r"^(channel_deleted|channel_archive|channel_shared|channel_left|channel_id_changed|"
+            r"member_left_channel|app_uninstalled)$"
+        )
+    )
+    async def channel_changed(event, context):
+        team = context.get("team_id")
+        kind = event["type"]
+        if not team:
             return
-
-        # Add :eyes: reaction as status indicator
-        with contextlib.suppress(Exception):
-            await client.reactions_add(channel=channel, timestamp=event["ts"], name="eyes")
-
-        run_id = uuid.uuid4().hex[:8]
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        request, binary_files = await _prepare_prompt(
-            client,
-            channel,
-            thread_ts,
-            bot_user_id,
-            prompt,
-            team_id=tenant,
-            user_id=user_id,
-        )
-        await _run_in_sandbox_pool(
-            request=request,
-            run_id=run_id,
-            client=client,
-            channel=channel,
-            thread_ts=thread_ts,
-            context=context,
-            user_id=user_id,
-            binary_files=binary_files,
-        )
-
-        # Remove :eyes: reaction on completion
-        with contextlib.suppress(Exception):
-            await client.reactions_remove(channel=channel, timestamp=event["ts"], name="eyes")
-
-    # ── 2. Assistant DM handler — conversational thread experience ──
-
-    assistant = AsyncAssistant()
-
-    @assistant.thread_started
-    async def handle_thread_started(say, set_suggested_prompts):
-        await say(
-            "Hi! I'm Sandstorm — I run general-purpose agent tasks in secure sandboxes. "
-            "What should I help with?"
-        )
-        await set_suggested_prompts(
-            prompts=[
-                {
-                    "title": "Analyze a file",
-                    "message": "Analyze the attached file...",
-                },
-                {
-                    "title": "Compare options",
-                    "message": "Compare these competitor pages...",
-                },
-                {
-                    "title": "Draft content",
-                    "message": "Draft a summary from this document...",
-                },
-            ]
-        )
-
-    @assistant.user_message
-    async def handle_user_message(payload, client, say, set_status, context):
-        channel_id = context.channel_id
-        thread_ts = context.thread_ts
-        user_id = payload.get("user", "unknown")
-        bot_user_id = context.get("bot_user_id", "")
-        prompt = payload.get("text", "")
-        if not prompt.strip():
-            await say("Please provide a prompt.")
+        if kind == "app_uninstalled":
+            agent.brain.invalidate(team)
             return
+        if kind == "member_left_channel" and event.get("user") != context.get("bot_user_id"):
+            return
+        channel = event.get("old_channel_id") or event.get("channel_id") or event.get("channel")
+        if channel and isinstance(channel, str):
+            agent.brain.invalidate(team, channel)
 
-        # bolt-python 1.28 lets set_status rotate through a list of loading
-        # messages so the user sees visible progress instead of a single static
-        # status. Fall through to the positional form on older bolt versions.
-        try:
-            await set_status(
-                status="Spinning up sandbox...",
-                loading_messages=[
-                    "Warming up the sandbox...",
-                    "Pulling thread context...",
-                    "Running tools...",
-                    "Writing the answer...",
-                ],
-            )
-        except TypeError:
-            await set_status("Spinning up sandbox...")
-        run_id = uuid.uuid4().hex[:8]
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        request, binary_files = await _prepare_prompt(
-            client,
-            channel_id,
-            thread_ts,
-            bot_user_id,
-            prompt,
-            team_id=tenant,
-            user_id=user_id,
-        )
-        await _run_in_sandbox_pool(
-            request=request,
-            run_id=run_id,
-            client=client,
-            channel=channel_id,
-            thread_ts=thread_ts,
-            context=context,
-            user_id=user_id,
-            binary_files=binary_files,
-            set_status=set_status,
-        )
-
-    app.use(assistant)
-
-    # ── 3. Feedback action handlers ──
-
-    async def _handle_feedback(ack, body, client, *, sentiment: str, emoji: str, label: str):
+    @app.command("/brain")
+    async def handle_brain(ack, command, client, respond):
         await ack()
-        run_id = body["actions"][0]["value"]
-        user = body["user"]["id"]
-        run_store.set_feedback(run_id, sentiment, user)
+        try:
+            async with asyncio.timeout(10):
+                await agent.brain.command(client, command, respond)
+        except Exception as exc:
+            logger.warning("Company brain unavailable (%s)", type(exc).__name__)
+            await respond(text="I couldn't verify the source or your access. Please try again.")
 
-        # Replace buttons with confirmation
-        message = body.get("message", {})
-        channel = body["channel"]["id"]
-        ts = message.get("ts")
-        blocks = message.get("blocks", [])
-        updated_blocks = [b for b in blocks if b.get("type") != "actions"]
-        updated_blocks.append(
-            {
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": f"{emoji} <@{user}> {label}"}],
-            }
-        )
-        if ts:
-            await client.chat_update(
-                channel=channel, ts=ts, blocks=updated_blocks, text="Feedback recorded"
+    @app.event("agent_session_stopped")
+    async def handle_stop(event, context):
+        agent.stop(event, context)
+
+    async def suggest(client, channel: str, *, thread_ts: str | None = None, entities=()):
+        if not channel:
+            return
+        prompts = list(suggestions)
+        if search_enabled():
+            channel_id = next(
+                (
+                    item.get("value")
+                    for item in entities
+                    if item.get("type") == "slack#/types/channel_id"
+                    and re.fullmatch(r"C[A-Z0-9]+", str(item.get("value")))
+                ),
+                None,
             )
-
-    @app.action("sandstorm_feedback_positive")
-    async def handle_positive(ack, body, client):
-        await _handle_feedback(
-            ack, body, client, sentiment="positive", emoji="\U0001f44d", label="found this helpful"
+            prompts.insert(
+                0,
+                {
+                    "title": "Search this channel" if channel_id else "Search Slack",
+                    "message": (
+                        f"Search Slack: in:<#{channel_id}> decisions"
+                        if channel_id
+                        else "Search Slack: latest launch decisions"
+                    ),
+                },
+            )
+        await client.assistant_threads_setSuggestedPrompts(
+            channel_id=channel, prompts=prompts, **({"thread_ts": thread_ts} if thread_ts else {})
         )
 
-    @app.action("sandstorm_feedback_negative")
-    async def handle_negative(ack, body, client):
-        await _handle_feedback(
-            ack,
-            body,
-            client,
-            sentiment="negative",
-            emoji="\U0001f44e",
-            label="found this not helpful",
-        )
+    # Keep old installations usable during the one-way agent_view migration.
+    @app.event(re.compile(r"^assistant_thread_(started|context_changed)$"))
+    async def legacy_start(event, client):
+        thread = event.get("assistant_thread") or {}
+        await suggest(client, thread.get("channel_id", ""), thread_ts=thread.get("thread_ts"))
 
-    # ── 4. Memory + model slash commands ──
-    #
-    # /remember <text>           persist a fact for (team_id, user_id)
-    # /forget <substring>        tombstone memories containing substring
-    # /memories                  list live memories
-    # /model <name>              override the model for this thread until restart
-    #
-    # All four are scoped to (team_id, user_id). Slack requires the `commands`
-    # bot scope for these to appear in the workspace — see slack-manifest.yaml.
+    @app.event("app_context_changed")
+    async def app_context_changed(event):
+        # Only use a snapshot on app_home_opened. Do not retain a user's browsing activity.
+        return
+
+    @app.action("sandstorm_open_source")
+    async def open_source(ack):
+        await ack()
+
+    @app.action(re.compile(r"^sandstorm_tool_(approve|decline)$"))
+    async def decide_tool(ack, body, context, respond):
+        await ack()
+        status = agent.approvals.resolve(body, context.get("team_id"))
+        if status and body.get("response_url"):
+            await respond(text=status, replace_original=True)
+
+    @app.action(re.compile(r"^sandstorm_feedback(?:_positive|_negative)?$"))
+    async def handle_feedback(ack, body, client, context):
+        await ack()
+        action = body["actions"][0]
+        value = action.get("value") or ""
+        if action["action_id"] == "sandstorm_feedback":
+            sentiment, _, run_id = value.partition(":")
+        else:
+            sentiment, run_id = action["action_id"].rsplit("_", 1)[-1], value
+        user = body["user"]["id"]
+        channel = body["channel"]["id"]
+        run = run_store.get(run_id)
+        if (
+            not run
+            or run.team_id != _tenant(context)
+            or run.channel_id != channel
+            or sentiment not in ("positive", "negative")
+            or run.thread_ts != (body.get("message") or {}).get("thread_ts")
+        ):
+            return
+        run_store.set_feedback(run_id, sentiment, user)
+        # Editing the streamed message here can discard the actual answer.
+        await client.chat_postEphemeral(
+            channel=channel, thread_ts=run.thread_ts, user=user, text="Thanks for the feedback."
+        )
 
     def _command_scope(command) -> tuple[str | None, str | None]:
         # On Enterprise Grid, the bot is installed on the enterprise and the
@@ -1021,23 +731,23 @@ def create_slack_app(
         tenant = command.get("enterprise_id") or command.get("team_id") or ""
         channel = command.get("channel_id") or ""
         user_id = command.get("user_id") or ""
-        key = (tenant, channel, f"user:{user_id}")
+        key = (tenant, channel, user_id)
         if not model:
-            current = _thread_model_overrides.get(key)
+            current = agent.models.get(key)
             await respond(
                 text=(
                     f"Current model override in this channel: `{current}`"
                     if current
                     else "No model override set in this channel."
                 )
-                + " Pass a model name to set one: `/model claude-haiku-4-5-20251001`."
+                + " Pass a model name to set one: `/model sonnet`."
             )
             return
         if model.lower() in {"clear", "reset", "none"}:
-            _thread_model_overrides.pop(key, None)
+            agent.models.pop(key, None)
             await respond(text="Cleared model override. Will use the configured default.")
             return
-        _thread_model_overrides[key] = model
+        agent.models[key] = model
         await respond(text=f"Model override set for this channel: `{model}`")
 
     @app.command("/cancel")
@@ -1045,28 +755,25 @@ def create_slack_app(
         await ack()
         from .cancellation import request_cancellation
 
-        tenant = command.get("enterprise_id") or command.get("team_id")
+        workspace = command.get("team_id")
         channel = command.get("channel_id") or ""
         invoker = command.get("user_id") or ""
-        # Scope the lookup to the invoking user so two users sharing a channel
-        # don't cancel each other's runs by accident.
-        run = run_store.find_most_recent(
-            lambda r: (
-                r.team_id == tenant
-                and r.channel_id == channel
-                and r.user_id == invoker
-                and r.status == "running"
-            )
+        # Includes preparation (history, downloads and search), before a sandbox exists.
+        run = next(
+            (
+                active
+                for (team, room, _), active in reversed(agent.active.items())
+                if team == workspace and room == channel and active.requested_by == invoker
+            ),
+            None,
         )
         if run is None:
             await respond(text="You have no in-flight run to cancel in this channel.")
             return
-        if request_cancellation(run.id):
-            await respond(text=f"Cancelled run `{run.id}`.")
+        if request_cancellation(run.run_id):
+            await respond(text=f"Requested cancellation of run `{run.run_id}`.")
         else:
-            await respond(
-                text=f"Run `{run.id}` has no active cancellation event (already finishing)."
-            )
+            await respond(text="This run is already finishing.")
 
     # ── 4.5 App Home tab ──────────────────────────────────────────────────────
 
@@ -1074,8 +781,11 @@ def create_slack_app(
     async def handle_app_home_opened(event, client, context):
         from .app_home import publish_home_view
 
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        await publish_home_view(client, user_id=event.get("user", ""), team_id=tenant)
+        if event.get("tab") == "messages":
+            entities = (event.get("context") or {}).get("entities") or []
+            await suggest(client, event.get("channel"), entities=entities)
+        elif event.get("tab") == "home":
+            await publish_home_view(client, user_id=event["user"], team_id=_tenant(context))
 
     @app.action("sandstorm_forget_memory")
     async def handle_forget_memory_action(ack, body, client, context):
@@ -1114,13 +824,11 @@ def create_slack_app(
                 request_cancellation(run_id)
         await publish_home_view(client, user_id=user_id, team_id=tenant)
 
-    # ── 5. Reaction-triggered runs ─────────────────────────────────────────────
-    # Users add an emoji to a message to fire an agent. Matched against
-    # reaction-type triggers in sandstorm.json. Runs land in the same thread
-    # as the reacted-to message so they share the paused sandbox.
-
     @app.event("reaction_added")
-    async def handle_reaction(event, client, context):
+    async def handle_reaction(event, client, context, body):
+        user_id = event.get("user")
+        if not user_id or user_id == context.get("bot_user_id"):
+            return
         emoji = event.get("reaction")
         item = event.get("item") or {}
         if item.get("type") != "message":
@@ -1153,19 +861,13 @@ def create_slack_app(
             return
 
         try:
-            history = await client.conversations_history(
-                channel=channel, oldest=ts, inclusive=True, limit=1
-            )
+            response = await client.reactions_get(channel=channel, timestamp=ts)
         except Exception:
-            logger.exception("Failed to fetch reacted-to message %s/%s", channel, ts)
+            logger.warning("Could not retrieve the reacted-to message")
             return
-        messages = history.get("messages", []) if history else []
-        if not messages:
+        message = response.get("message") or {}
+        if message.get("ts") != ts or response.get("channel", channel) != channel:
             return
-        message = messages[0]
-
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        user_id = event.get("user", "unknown")
 
         for trigger in matches:
             rendered = render_prompt(
@@ -1174,22 +876,16 @@ def create_slack_app(
                 channel={"id": channel},
                 reaction=emoji,
             )
-            run_id = uuid.uuid4().hex[:8]
-            request = _build_query_request(rendered, None, team_id=tenant, user_id=user_id)
-            thread_ts = message.get("thread_ts") or ts
-            try:
-                await _run_in_sandbox_pool(
-                    request=request,
-                    run_id=run_id,
-                    client=client,
-                    channel=channel,
-                    thread_ts=thread_ts,
-                    context=context,
-                    user_id=user_id,
-                    binary_files={},
-                )
-            except Exception:
-                logger.exception("Reaction trigger %s failed for run %s", trigger.name, run_id)
+            await agent.turn(
+                {**message, "channel": channel},
+                client,
+                context,
+                prompt=rendered,
+                user_id=user_id,
+                shared=bool(body.get("is_ext_shared_channel")),
+                trigger_ts=event.get("event_ts"),
+                reaction=emoji,
+            )
 
     return app
 
@@ -1201,6 +897,7 @@ def run_socket_mode(bot_token: str | None = None, app_token: str | None = None) 
     """Start bot in Socket Mode (dev — no public URL needed)."""
     from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 
+    telemetry.init()
     app = create_slack_app(bot_token=bot_token)
     app_token = app_token or os.environ.get("SLACK_APP_TOKEN")
     if not app_token:
@@ -1232,6 +929,9 @@ def run_http_mode(
     from starlette.routing import Route
 
     secret = signing_secret or os.environ.get("SLACK_SIGNING_SECRET")
+    if not secret:
+        raise RuntimeError("SLACK_SIGNING_SECRET is required for Slack HTTP mode")
+    telemetry.init()
     app = create_slack_app(bot_token=bot_token, signing_secret=secret)
     app_handler = AsyncSlackRequestHandler(app)
 

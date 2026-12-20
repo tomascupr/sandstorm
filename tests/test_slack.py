@@ -8,16 +8,15 @@ import pytest
 
 slack_bolt = pytest.importorskip("slack_bolt")
 
-from sandstorm.slack import (  # noqa: E402
-    _build_metadata_blocks,
+from sandstorm.slack import _stream_to_slack  # noqa: E402
+from sandstorm.slack_context import (  # noqa: E402
     _build_query_request,
-    _download_thread_files,
     _fetch_thread_messages,
     _gather_thread_context,
     _resolve_user_names,
-    _stream_to_slack,
-    _unique_filename,
 )
+from sandstorm.slack_files import _download_thread_files, _unique_filename  # noqa: E402
+from sandstorm.slack_stream import metadata_blocks as _build_metadata_blocks  # noqa: E402
 from sandstorm.store import RunStore  # noqa: E402
 
 
@@ -33,7 +32,7 @@ class TestBuildMetadataBlocks:
         blocks = _build_metadata_blocks("abc123", "sonnet", 0.0234, 3, 12.3)
         assert len(blocks) == 2
         assert blocks[0]["type"] == "context"
-        assert blocks[1]["type"] == "actions"
+        assert blocks[1]["type"] == "context_actions"
 
     def test_context_contains_all_metadata(self):
         blocks = _build_metadata_blocks("abc123", "sonnet", 0.0234, 3, 12.3)
@@ -46,22 +45,22 @@ class TestBuildMetadataBlocks:
     def test_actions_contain_feedback_buttons(self):
         blocks = _build_metadata_blocks("abc123", "sonnet", 0.01, 1, 5.0)
         actions = blocks[1]["elements"]
-        assert len(actions) == 2
-        assert actions[0]["action_id"] == "sandstorm_feedback_positive"
-        assert actions[0]["value"] == "abc123"
-        assert actions[1]["action_id"] == "sandstorm_feedback_negative"
-        assert actions[1]["value"] == "abc123"
+        assert len(actions) == 1
+        assert actions[0]["type"] == "feedback_buttons"
+        assert actions[0]["action_id"] == "sandstorm_feedback"
+        assert actions[0]["positive_button"]["value"] == "positive:abc123"
+        assert actions[0]["negative_button"]["value"] == "negative:abc123"
 
     def test_handles_none_values(self):
         blocks = _build_metadata_blocks("abc123", None, None, None, None)
         # Should still have actions block, context may be absent
-        assert any(b["type"] == "actions" for b in blocks)
+        assert any(b["type"] == "context_actions" for b in blocks)
 
     def test_no_context_block_when_all_none(self):
         blocks = _build_metadata_blocks("abc123", None, None, None, None)
         # Only actions block when no metadata
         assert len(blocks) == 1
-        assert blocks[0]["type"] == "actions"
+        assert blocks[0]["type"] == "context_actions"
 
 
 class TestBuildQueryRequest:
@@ -193,7 +192,8 @@ class TestDownloadThreadFiles:
 
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.read = AsyncMock(return_value=b"\x89PNG\r\n\x1a\n")
+        mock_resp.content = MagicMock()
+        mock_resp.content.iter_chunked.return_value.__aiter__.return_value = [b"\x89PNG\r\n\x1a\n"]
 
         # session.get() returns an async context manager
         mock_get_ctx = AsyncMock(
@@ -218,7 +218,7 @@ class TestDownloadThreadFiles:
                         "name": "photo.png",
                         "mimetype": "image/png",
                         "size": 1000,
-                        "url_private": "https://example.com/photo.png",
+                        "url_private": "https://files.slack.com/photo.png",
                     }
                 ],
             }
@@ -306,7 +306,8 @@ class TestDownloadThreadFiles:
         xlsx_bytes = b"PK\x03\x04fake-xlsx-content"
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.read = AsyncMock(return_value=xlsx_bytes)
+        mock_resp.content = MagicMock()
+        mock_resp.content.iter_chunked.return_value.__aiter__.return_value = [xlsx_bytes]
 
         mock_get_ctx = AsyncMock(
             __aenter__=AsyncMock(return_value=mock_resp),
@@ -331,7 +332,7 @@ class TestDownloadThreadFiles:
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                         ),
                         "size": 5000,
-                        "url_private": "https://example.com/report.xlsx",
+                        "url_private": "https://files.slack.com/report.xlsx",
                     }
                 ],
             }
@@ -456,16 +457,16 @@ class TestStreamToSlack:
 
         assert mock_streamer.append.called
         assert mock_streamer.stop.called
-        assert result["model"] == "sonnet"
-        assert result["cost_usd"] == 0.01
-        assert result["num_turns"] == 1
+        assert result.model == "sonnet"
+        assert result.cost_usd == 0.01
+        assert result.num_turns == 1
 
-    def test_tool_use_updates_status(self, mock_streamer, mock_client, tmp_path):
+    def test_tool_use_updates_task(self, mock_streamer, mock_client, tmp_path):
         events = [
             json.dumps(
                 {
                     "type": "assistant",
-                    "message": {"content": [{"type": "tool_use", "name": "Bash"}]},
+                    "message": {"content": [{"type": "tool_use", "id": "T1", "name": "Bash"}]},
                 }
             ),
             json.dumps({"type": "result", "subtype": "end_turn", "num_turns": 1}),
@@ -473,7 +474,6 @@ class TestStreamToSlack:
 
         gen = self._make_async_generator(events)
         request = _build_query_request("test")
-        set_status = AsyncMock()
 
         with (
             patch("sandstorm.slack.run_agent_in_sandbox", gen),
@@ -487,11 +487,12 @@ class TestStreamToSlack:
                     mock_client,
                     "C001",
                     "1234.5678",
-                    set_status=set_status,
                 )
             )
 
-        set_status.assert_any_call("Using Bash...")
+        assert mock_streamer.append.call_args_list[0].kwargs["chunks"] == [
+            {"type": "task_update", "id": "T1", "title": "Run a command", "status": "in_progress"}
+        ]
 
     def test_error_event_records_failure(self, mock_streamer, mock_client, tmp_path):
         events = [
@@ -509,7 +510,7 @@ class TestStreamToSlack:
                 _stream_to_slack(request, "run3", mock_streamer, mock_client, "C001", "1234.5678")
             )
 
-        assert result["error"] == "Sandbox timeout"
+        assert result.error == "Sandbox timeout"
 
     def test_multi_turn_text_separated_by_newlines(self, mock_streamer, mock_client, tmp_path):
         events = [
@@ -551,9 +552,9 @@ class TestStreamToSlack:
 
         calls = mock_streamer.append.call_args_list
         # First call: no prefix
-        assert calls[0].kwargs["markdown_text"] == "First response"
+        assert calls[0].kwargs["chunks"][0]["text"] == "First response"
         # Second call: newline separator
-        assert calls[1].kwargs["markdown_text"] == "\n\nSecond response"
+        assert calls[1].kwargs["chunks"][0]["text"] == "\n\nSecond response"
 
     def test_system_init_sets_model(self, mock_streamer, mock_client, tmp_path):
         events = [
@@ -569,7 +570,6 @@ class TestStreamToSlack:
 
         gen = self._make_async_generator(events)
         request = _build_query_request("test")
-        set_status = AsyncMock()
 
         with (
             patch("sandstorm.slack.run_agent_in_sandbox", gen),
@@ -583,12 +583,11 @@ class TestStreamToSlack:
                     mock_client,
                     "C001",
                     "1234.5678",
-                    set_status=set_status,
                 )
             )
 
-        set_status.assert_any_call("Running agent on claude-sonnet-4-20250514...")
-        assert result["model"] == "claude-sonnet-4-20250514"
+        assert result.model == "claude-sonnet-4-20250514"
+        assert "claude-sonnet-4-20250514" in str(mock_streamer.stop.call_args)
 
 
 class TestSetFeedback:

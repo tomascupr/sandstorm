@@ -32,7 +32,9 @@ async def _get_handler():
 
         from .slack import create_slack_app
 
-        slack_app = create_slack_app(process_before_response=True)
+        # Bolt keeps strong references to its background listeners. Acknowledge
+        # after verification, without blocking on the sandbox.
+        slack_app = create_slack_app()
         _handler = AsyncSlackRequestHandler(slack_app)
         return _handler
 
@@ -43,11 +45,17 @@ async def slack_events(request: Request):
     if not os.environ.get("SLACK_BOT_TOKEN"):
         return JSONResponse({"error": "SLACK_BOT_TOKEN not configured"}, status_code=503)
 
-    # Acknowledge retries immediately — Slack retries if we don't ack within 3s,
-    # but agent runs take much longer. The primary event is already being processed.
-    if request.headers.get("X-Slack-Retry-Num"):
-        return JSONResponse({"ok": True})
+    if not os.environ.get("SLACK_SIGNING_SECRET"):
+        return JSONResponse({"error": "SLACK_SIGNING_SECRET not configured"}, status_code=503)
+    if not _slack_installed():
+        return JSONResponse({"error": "Slack extra not installed"}, status_code=503)
 
     # Delegate to slack-bolt (handles signature verification, URL verification, events)
     handler = await _get_handler()
     return await handler.handle(request)
+
+
+def _slack_installed() -> bool:
+    from importlib.util import find_spec
+
+    return find_spec("slack_bolt") is not None

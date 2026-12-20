@@ -62,6 +62,7 @@ def test_decision_is_consumed_once_from_the_expected_workspace(monkeypatch):
 
     async def run():
         client = AsyncMock()
+        client.agents_sessions_setStatus.side_effect = RuntimeError("Legacy session")
         cancellation.register_run("run")
         try:
             request = asyncio.create_task(
@@ -88,6 +89,9 @@ def test_decision_is_consumed_once_from_the_expected_workspace(monkeypatch):
             assert desk.resolve(payload, "T1") is None
             assert await asyncio.wait_for(request, 1)
             assert not desk.pending
+            assert [
+                call.kwargs["status"] for call in client.agents_sessions_setStatus.await_args_list
+            ] == ["suspended", "processing"]
         finally:
             cancellation.unregister_run("run")
 
