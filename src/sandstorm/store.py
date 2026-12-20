@@ -1,10 +1,11 @@
 import json
 import logging
 import os
-from collections import deque
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from heapq import heappop, heappush
 from itertools import islice
 from pathlib import Path
 from typing import Literal
@@ -87,41 +88,27 @@ class RunStore:
     """In-memory run store backed by a JSONL file for persistence."""
 
     def __init__(self, path: str | Path = ".sandstorm/runs.jsonl", maxlen: int = 200):
+        if maxlen < 1:
+            raise ValueError("Run history must keep at least one entry")
         self._path = Path(path)
         self._maxlen = maxlen
-        self._runs: deque[Run] = deque(maxlen=maxlen)
-        self._index: dict[str, Run] = {}
+        self._index: OrderedDict[str, Run] = OrderedDict()
         self._load_from_file()
-        self._maybe_compact_on_load()
 
-    def _maybe_compact_on_load(self) -> None:
-        """Rewrite the JSONL to the live in-deque set when it has grown past
-        10x the in-memory cap. Every status transition appends a new line, so
-        a long-running deployment accumulates stale records for runs that have
-        already fallen out of the deque. Bounds the file without changing
-        semantics or visible history in `list()`.
-        """
-        if not self._path.exists():
-            return
-        try:
-            with self._path.open("rb") as f:
-                line_count = sum(1 for _ in f)
-        except OSError:
-            return
-        if line_count <= self._maxlen * 10:
-            return
+    def _compact(self, line_count: int) -> None:
+        """Replace an oversized log with the latest snapshot of each recent run."""
         try:
             tmp = self._path.with_suffix(self._path.suffix + ".compact")
             with os.fdopen(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f:
                 os.fchmod(f.fileno(), 0o600)
-                for run in self._runs:
+                for run in self._index.values():
                     f.write(json.dumps(run.to_dict()) + "\n")
             tmp.replace(self._path)
             logger.info(
                 "RunStore: compacted %s (%d lines -> %d)",
                 self._path,
                 line_count,
-                len(self._runs),
+                len(self._index),
             )
         except OSError:
             logger.warning("RunStore: compact failed", exc_info=True)
@@ -159,12 +146,9 @@ class RunStore:
             slack_shared=slack_shared,
             config_snapshot=config_snapshot,
         )
-        # If deque is full, evict the oldest and remove from index
-        if len(self._runs) == self._maxlen:
-            evicted = self._runs[0]
-            self._index.pop(evicted.id, None)
-        self._runs.append(run)
-        self._index[run.id] = run
+        self._index[id] = run
+        if len(self._index) > self._maxlen:
+            self._index.popitem(last=False)
         return run
 
     def complete(
@@ -207,7 +191,7 @@ class RunStore:
         self._append_to_file(run)
 
     def list(self, limit: int = 50, *, summary: bool = False) -> list[dict]:
-        rows = islice(reversed(self._runs), max(0, limit))
+        rows = islice(reversed(self._index.values()), max(0, limit))
         return [run.summary() if summary else run.to_dict() for run in rows]
 
     def get(self, run_id: str) -> Run | None:
@@ -216,7 +200,7 @@ class RunStore:
 
     def find_most_recent(self, predicate: Callable[[Run], bool]) -> Run | None:
         """Return the most recent Run matching the predicate, or None."""
-        for run in reversed(self._runs):
+        for run in reversed(self._index.values()):
             if predicate(run):
                 return run
         return None
@@ -269,40 +253,36 @@ class RunStore:
     def _load_from_file(self) -> None:
         if not self._path.exists():
             return
+        # Completion order can differ from start order. Keep only the newest
+        # starts, even while loading a large file containing replay attachments.
+        recent: list[tuple[str, int, str]] = []
+        line_count = 0
         try:
-            with self._path.open() as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
+            with self._path.open("rb") as f:
+                for line_count, line in enumerate(f, 1):
+                    if not line.strip():
                         continue
                     try:
-                        data = json.loads(line)
-                        run = Run(**data)
-                        if run.id in self._index:
-                            # Last-write-wins: update existing entry with latest state
-                            existing = self._index[run.id]
-                            for field in (
-                                "status",
-                                "cost_usd",
-                                "num_turns",
-                                "duration_secs",
-                                "error",
-                                "model",
-                                "feedback",
-                                "feedback_user",
-                            ):
-                                val = getattr(run, field)
-                                if val is not None:
-                                    setattr(existing, field, val)
-                            continue
-                        self._runs.append(run)
-                        self._index[run.id] = run
-                    except (json.JSONDecodeError, TypeError, KeyError):
+                        run = Run(**json.loads(line))
+                        if not isinstance(run.id, str) or not isinstance(run.started_at, str):
+                            raise ValueError
+                    except (ValueError, TypeError):
                         logger.warning("RunStore: skipping malformed line in %s", self._path)
+                        continue
+                    # Every row is a complete snapshot. A feedback update replaces
+                    # the prior row without changing its position in the history.
+                    if run.id not in self._index:
+                        heappush(recent, (run.started_at, line_count, run.id))
+                    self._index[run.id] = run
+                    if len(recent) > self._maxlen:
+                        _, _, oldest = heappop(recent)
+                        del self._index[oldest]
         except OSError:
             logger.warning("RunStore: failed to read %s", self._path, exc_info=True)
-        # Rebuild index from deque to match maxlen eviction
-        self._index = {r.id: r for r in self._runs}
+            line_count = 0  # Never compact a partially read log.
+        self._index = OrderedDict((key, self._index[key]) for _, _, key in sorted(recent))
+        if line_count > self._maxlen * 10:
+            self._compact(line_count)
 
 
 run_store = RunStore()

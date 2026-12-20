@@ -3,6 +3,8 @@
 import json
 import os
 
+import pytest
+
 from sandstorm.store import Run, RunStore
 
 
@@ -117,6 +119,34 @@ class TestListOrdering:
         runs = store.list()
         assert len(runs) == 50  # default limit
 
+    def test_reload_orders_overlapping_runs_by_start_and_keeps_latest_feedback(self, tmp_path):
+        path = tmp_path / "runs.jsonl"
+        store = RunStore(path)
+        slow = store.create("slow", "long request", None)
+        fast = store.create("fast", "brief request", None)
+        slow.started_at = "2026-04-17T00:00:00+00:00"
+        fast.started_at = "2026-04-17T00:00:01+00:00"
+        store.complete("fast", cost_usd=0.01)
+        store.complete("slow")
+        store.set_feedback("fast", "positive", "U1")
+
+        assert RunStore(path).list() == store.list()
+        assert RunStore(path, maxlen=1).list() == store.list(limit=1)
+
+    def test_late_completion_cannot_displace_newer_runs_after_compaction(self, tmp_path):
+        path = tmp_path / "runs.jsonl"
+        store = RunStore(path)
+        for i in range(30):
+            run = store.create(f"run-{i}", "test", None)
+            run.started_at = f"2026-04-17T00:00:{i:02d}+00:00"
+        for i in reversed(range(30)):
+            store.complete(f"run-{i}")
+
+        expected = store.list(limit=2)
+        assert RunStore(path, maxlen=2).list() == expected
+        assert len(path.read_text().splitlines()) == 2
+        assert RunStore(path).list() == expected
+
 
 class TestJsonlPersistence:
     def test_load_from_existing_file(self, tmp_path):
@@ -198,19 +228,12 @@ class TestJsonlPersistence:
         assert r["config_snapshot"] is None
 
     def test_compacts_jsonl_beyond_10x_maxlen(self, tmp_path):
-        """Each status transition appends a line, so long-running deployments
-        accumulate stale records. On load, when the file grows past 10x the
-        deque cap, the store rewrites it to the live in-deque set."""
+        """Ties in start time use file order, including during compaction."""
         path = tmp_path / "runs.jsonl"
-        # Directly stuff the JSONL with 60 lines of plausible data. The store
-        # has maxlen=5, so anything beyond 5 will be evicted in memory — and
-        # the file should be compacted on next load because 60 > 5 * 10.
-        import json as _json
-
         with path.open("w") as f:
             for i in range(60):
                 f.write(
-                    _json.dumps(
+                    json.dumps(
                         {
                             "id": f"r{i}",
                             "prompt": "p",
@@ -227,8 +250,17 @@ class TestJsonlPersistence:
         lines = path.read_text().splitlines()
         assert len(lines) == 5
         loaded_ids = [r["id"] for r in store.list()]
-        # Newest-first, so r59..r55 (deque kept the last 5)
         assert loaded_ids[0] == "r59"
+
+    def test_bad_limit_never_compacts_away_history(self, tmp_path):
+        path = tmp_path / "runs.jsonl"
+        store = RunStore(path)
+        store.create("id", "task", None)
+        store.complete("id")
+        previous = path.read_bytes()
+        with pytest.raises(ValueError):
+            RunStore(path, maxlen=0)
+        assert path.read_bytes() == previous
 
     def test_new_fields_persist_on_create_and_complete(self, tmp_path):
         path = tmp_path / "runs.jsonl"
@@ -287,7 +319,7 @@ class TestFileWriteErrors:
             os.chmod(tmp_path / "readonly", 0o755)
 
 
-class TestDequeEviction:
+class TestHistoryEviction:
     def test_maxlen_evicts_oldest(self, tmp_path):
         store = RunStore(path=tmp_path / "runs.jsonl", maxlen=3)
         store.create(id="r1", prompt="first", model=None)
