@@ -1,70 +1,101 @@
-# Python client
+# Python and TypeScript clients
 
-Use the async Python client when you want to call a Sandstorm server from your own app.
+Both clients send queries to a running [Sandstorm API](api.md). These
+examples assume the server has model and sandbox credentials. Start the
+server from this checkout for incremental events. The
+[0.9.2 release](https://pypi.org/project/duvo-sandstorm/0.9.2/) includes
+the Python client with the `client` extra and predates the server's
+`include_partial_messages` option. The TypeScript client is private source
+in this repository.
 
-## Install
+## Run the server
+
+Configure [E2B and a model provider](configuration.md#providers) in your
+project, then start the server. If authentication is on, export the same
+`SANDSTORM_API_KEY` in the client shell. A real query uses paid services.
 
 ```bash
-pip install "duvo-sandstorm[client]"
+uv run --locked --extra client ds serve --host 127.0.0.1 --port 8000
 ```
 
-The `client` extra installs `httpx` and `httpx-sse`.
+## Python
 
-## Quick start
+Use Python 3.11 or later. From the repository root, save the following as
+`example.py` and run `uv run --locked --extra client python example.py`.
+For a separate project using the published release, add the dependency
+with `uv add "duvo-sandstorm[client]"`. The checkout uses `httpx` and
+`httpx-sse` versions from [uv.lock](../uv.lock).
 
 ```python
 import asyncio
+import os
 
 from sandstorm import SandstormClient
 
 
 async def main():
     async with SandstormClient(
-        "http://localhost:8000",
-        api_key="your-sandstorm-api-key",
+        "http://127.0.0.1:8000",
+        api_key=os.getenv("SANDSTORM_API_KEY"),
     ) as client:
-        health = await client.health()
-        print(health)
-
-        async for event in client.query(
-            "Compare Notion, Coda, and Slite for async product teams",
-            model="sonnet",
+        print(await client.health())
+        result = None
+        streamed = False
+        async for message in client.query(
+            "Explain why a leap year has an extra day in one sentence.",
+            allowed_tools=[],
+            allowed_mcp_servers=[],
+            include_partial_messages=True,
+            output_format={},
         ):
-            if event.text:
-                print(event.text, end="")
+            if message.type == "stream_event":
+                event = message.data["event"]
+                delta = event.get("delta", {})
+                if event["type"] == "content_block_delta" and delta.get("type") == "text_delta":
+                    print(delta["text"], end="", flush=True)
+                    streamed = True
+            elif message.type == "error":
+                raise RuntimeError(message.data.get("error", "Agent failed"))
+            elif message.type == "result":
+                result = message.data
+            elif message.type == "file":
+                print("Received", message.data["relative_path"])
+
+        if result is None:
+            raise RuntimeError("The stream ended without a result")
+        if result.get("is_error") or result.get("subtype") not in (None, "success", "end_turn"):
+            raise RuntimeError("The agent failed or reached a limit")
+        print("" if streamed else result.get("result", ""))
 
 
 asyncio.run(main())
 ```
 
-`api_key` is optional. Pass it when the server has `SANDSTORM_API_KEY` enabled.
+- `async with` manages the HTTP connection. The constructor's `timeout`
+  controls HTTP timeouts. Passing `timeout` to `query()` sets the sandbox limit.
+- `message.data` contains the full parsed JSON object. If you prefer completed
+  messages, omit `include_partial_messages` and read `message.text` for the
+  concatenated assistant text blocks.
+- `query()` forwards additional keyword arguments to
+  [`POST /query`](api.md#post-query). For history and cancellation, use the
+  [HTTP endpoints](api.md#get-runs) or the TypeScript client.
 
-## What it provides
+## TypeScript
 
-- `SandstormClient.health()` for `GET /health`
-- `SandstormClient.query()` for streaming `POST /query`
-- `SandstormEvent.type` for the raw event type
-- `SandstormEvent.data` for the full parsed event payload
-- `SandstormEvent.text` for concatenated assistant text blocks
+From the repository root, use Node 24.11+ on the 24.x line or Node 26 for
+development. The package pins pnpm. The build targets Node 18 or later.
 
-## Query arguments
+```bash
+cd clients/typescript
+pnpm install --frozen-lockfile
+pnpm check
+SANDSTORM_URL=http://127.0.0.1:8000 node examples/chat.ts "Explain leap years in one sentence."
+```
 
-`query()` accepts the common request fields directly:
+`pnpm check` builds and tests both ESM and CommonJS locally. The final
+command sends a live query. The [TypeScript client guide](../clients/typescript/README.md)
+covers `query()`, `health()`, `listRuns()`, `cancelRun()` and `AbortSignal`.
 
-- `prompt`
-- `model`
-- `max_turns`
-- `timeout`
-- `files`
-
-Any additional keyword arguments are forwarded to `POST /query`, so request-level options such as
-`allowed_tools`, `allowed_agents`, `allowed_skills`, `allowed_mcp_servers`, `extra_agents`, and
-`extra_skills` work the same way as the HTTP API.
-
-## Notes
-
-- Use `async with` so the underlying HTTP client is created and closed correctly.
-- `health()` stays public even when API auth is enabled.
-- `query()` raises a runtime error if the `client` extra is not installed.
-
-For the full request schema and SSE event types, see the [API reference](api.md).
+For both clients, read through the [end of the stream](api.md#sse-events)
+to capture files after a successful result. When a connection drops, check
+the run history before resubmitting a task that could change external data.

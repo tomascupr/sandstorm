@@ -1,121 +1,147 @@
 # API reference
 
+Start the local server from a [configured project](configuration.md) with
+`uv run --locked ds serve --host 127.0.0.1 --port 8000`. The running server
+exposes its schema at `/openapi.json` and interactive documentation at
+`/docs`. See the [client examples](client.md) for Python and TypeScript.
+
 ## Authentication
 
-Sandstorm supports optional Bearer token authentication on `POST /query` and `GET /runs`.
+Set `SANDSTORM_API_KEY` to a secret of at least 32 characters before startup
+to require a bearer token on queries, history and cancellation. During
+rotation, `SANDSTORM_API_KEY_PREVIOUS` accepts a second key of the same
+minimum length. With no primary key, all three endpoints are open.
 
-```bash
-export SANDSTORM_API_KEY="your-secret-token-at-least-32-characters-long"
-
-curl -N -X POST https://your-sandstorm-host/query \
-  -H "Authorization: Bearer $SANDSTORM_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Hello world"}'
-```
-
-Key rotation is supported through `SANDSTORM_API_KEY_PREVIOUS`. The `/health` endpoint stays
-public. The `/` dashboard stays reachable, but it shows an auth-required message when `GET /runs`
-returns `401`.
-
-If you prefer calling Sandstorm from Python instead of raw HTTP, see the
-[Python client guide](client.md).
+**Treat API callers as trusted operators.** One key grants access to the
+shared run history and cancellation of any active run in that process.
+Callers can also override tools, supply credentials and select memory IDs.
+Use HTTPS and restrict network access for remote deployments.
 
 ## `POST /query`
 
-Runs an agent request and returns a `text/event-stream` response.
-
-| Field | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `prompt` | `string` | Yes | - | The task for the agent |
-| `anthropic_api_key` | `string` | No | `$ANTHROPIC_API_KEY` | Anthropic key override |
-| `openrouter_api_key` | `string` | No | `$OPENROUTER_API_KEY` | OpenRouter key override |
-| `e2b_api_key` | `string` | No | `$E2B_API_KEY` | E2B runtime key override; used only when `runtime.provider` is `e2b` |
-| `model` | `string` | No | from config | Overrides `sandstorm.json` |
-| `max_turns` | `integer` | No | from config | Overrides `sandstorm.json` |
-| `timeout` | `integer` | No | `300` | Sandbox lifetime in seconds |
-| `files` | `object` | No | `null` | Files to upload as `{path: content}` |
-| `output_format` | `object` | No | from config | Structured output override |
-| `allowed_mcp_servers` | `string[]` | No | `null` | MCP whitelist by config name |
-| `allowed_skills` | `string[]` | No | `null` | Skills whitelist by config name |
-| `allowed_tools` | `string[]` | No | from config | Tool override |
-| `allowed_agents` | `string[]` | No | `null` | Agent whitelist by config name |
-| `extra_agents` | `object` | No | `null` | Inline agent definitions |
-| `extra_skills` | `object` | No | `null` | Inline skill definitions |
-
-Example:
+Start a new run in a fresh sandbox. This example uses a configured server
+and reads the API token from the calling shell. Omit the authorization
+header for an open local server. Real runs consume provider and E2B credits.
 
 ```bash
-curl -N -X POST https://your-sandstorm-host/query \
+curl --fail --no-buffer http://127.0.0.1:8000/query \
   -H "Authorization: Bearer $SANDSTORM_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "prompt": "Crawl docs.stripe.com/api and generate a draft OpenAPI spec",
-    "model": "sonnet",
-    "timeout": 300
+    "prompt": "Summarize notes.txt in one sentence.",
+    "files": {"notes.txt": "We shipped 14 orders on Monday and 17 on Tuesday."},
+    "allowed_tools": ["Read"],
+    "allowed_mcp_servers": [],
+    "include_partial_messages": true,
+    "output_format": {}
   }'
 ```
 
+Only `prompt` is required in the body when the server has [provider
+credentials](configuration.md#providers). Invalid input returns HTTP 422.
+Missing or rejected bearer credentials return HTTP 401 when auth is enabled.
+
+| Field | Type | Behavior |
+| --- | --- | --- |
+| `prompt` | string | 1 to 1,000,000 characters |
+| `model` | string | Override the project model |
+| `max_turns` | integer | At least 1. Omit to use the project or SDK default |
+| `timeout` | integer | 5 to 3,600 seconds, defaulting to project timeout or 300 |
+| `max_budget_usd` | number | Use a positive, finite amount for the SDK model budget. E2B and third-party tools are billed separately |
+| `files` | object | Relative paths under `/home/user` mapped to text. At most 20 files and 10,000,000 UTF-8 bytes combined |
+| `include_partial_messages` | boolean | Default `false`. Set `true` for incremental SDK events alongside full messages |
+| `output_format` | object | Override [structured output](configuration.md#structured-output). An empty object disables it |
+| `allowed_tools` | string array | Replace the project [tool list](configuration.md#tool-access). An empty list disables built-ins and MCP servers |
+| `allowed_mcp_servers` | string array | Select project servers before resolving environment variables. An empty list skips all MCP configuration |
+| `allowed_agents`, `allowed_skills` | string arrays | Select names after merging inline definitions. Skills baked into a template remain on disk |
+| `extra_agents`, `extra_skills` | objects | Map names to agent definitions or UTF-8 skill markdown. Names accept letters, digits, underscores and hyphens |
+| `team_id`, `user_id`, `channel_id` | strings | Select [memory](memory.md). Missing team and user IDs default to `__local__`. Channel memory requires a channel ID |
+| `remember` | string | Store a personal memory before execution. It persists even if the run fails |
+| `resume`, `fork_session` | string, boolean | Low-level SDK options. Resuming requires a transcript in the sandbox. An HTTP request does not reconnect a previous run's sandbox |
+| `anthropic_api_key`, `openrouter_api_key`, `e2b_api_key` | strings | Override individual provider keys. Configure endpoint and cloud-provider settings on the server |
+
 ## SSE events
 
-`POST /query` streams newline-delimited JSON events.
+An HTTP 200 opens a `text/event-stream` response. Parse each SSE `data`
+payload as a JSON object and dispatch on its `type`. A blank line ends an
+event. Ignore keepalive comments and tolerate unfamiliar SDK events.
 
-| Type | Description |
-|------|-------------|
-| `system` | Session initialization with tool and model metadata |
-| `assistant` | Agent text blocks and tool calls |
-| `user` | Tool execution results |
-| `result` | Final result with turns, cost, and optional `structured_output` |
-| `warning` | Best-effort warning emitted during streaming |
-| `error` | Failure payload |
+| Type | Meaning |
+| --- | --- |
+| `system` | The `init` subtype identifies the SDK session, model and tools |
+| `assistant` | Completed text blocks and tool requests in `message.content` |
+| `stream_event` | Optional [incremental events](https://code.claude.com/docs/en/agent-sdk/streaming-output). For text, look for `event.type == "content_block_delta"` and `event.delta.type == "text_delta"` |
+| `user` | Includes tool results |
+| `warning`, `stderr` | Diagnostic messages |
+| `result` | SDK outcome, usually with `num_turns`, `total_cost_usd` and optional `structured_output` |
+| `file` | Generated artifact with `name`, `relative_path`, `path`, byte `size` and base64 `data` |
+| `error` | Execution failure or cancellation, with an `error` message |
+
+**Read the entire stream.** File events can follow a successful result.
+Extraction is best effort, up to 10 output files, 25 MiB each and 50 MiB
+total before encoding. Inputs and hidden paths are excluded. Check that the
+files you need actually arrived.
+
+Treat an `error` event, a missing result, a truthy `result.is_error`, or a
+failed result subtype as failure. The [SDK](https://code.claude.com/docs/en/agent-sdk/agent-loop)
+can return `subtype: "success"` with `is_error: true`. Sandstorm also accepts
+`end_turn` and a missing subtype for compatibility. Turn or budget exhaustion
+produces `error_max_turns` or `error_max_budget_usd`. Check the run history
+before repeating work after a broken connection.
 
 ## `GET /runs`
 
-Returns recent agent runs as JSON, newest first. When `SANDSTORM_API_KEY` is configured, this
-endpoint requires `Authorization: Bearer ...`.
+Returns a JSON array, newest first. `limit` defaults to 50 and accepts 1 to
+1,000. The process holds up to 200 recent runs by default. Each has an
+`id`, a `status` of `running`, `completed` or `error`, and available timing,
+model, cost and file-count metadata. Protect responses and the local store,
+which can contain full prompts and [replay data](replay.md).
 
-```json
-[
-  {
-    "id": "a1b2c3d4",
-    "prompt": "Create hello.py and run it",
-    "model": "claude-sonnet-4-5-20250929",
-    "status": "completed",
-    "cost_usd": 0.069,
-    "num_turns": 6,
-    "duration_secs": 28.5,
-    "started_at": "2025-02-18T22:10:30Z",
-    "error": null,
-    "files_count": 0
-  }
-]
-```
-
-Example with auth enabled:
+Use `view=summary` for monitoring. It returns a prompt preview of up to
+100 characters, an origin (`slack`, `trigger` or `api`), outcome, feedback
+and usage. It omits replay files, full inputs and Slack routing identifiers.
+Previews and errors can still contain private text. The default `view=full`
+preserves the existing response. Both views use the same authentication.
 
 ```bash
-curl https://your-sandstorm-host/runs \
+curl --fail 'http://127.0.0.1:8000/runs?limit=5&view=summary' \
+  -H "Authorization: Bearer $SANDSTORM_API_KEY"
+```
+
+## `POST /runs/{run_id}/cancel`
+
+Use an `id` from `GET /runs`. The SDK `session_id` serves a different purpose.
+Cancellation is process-local, so direct the request to the worker running
+the job. HTTP 200 with `{"status":"cancelling","run_id":"..."}` acknowledges
+the request. Check history for the final outcome. HTTP 404 means unknown ID.
+HTTP 409 means the run has finished or has no active cancellation signal.
+
+```bash
+curl --fail -X POST "http://127.0.0.1:8000/runs/$RUN_ID/cancel" \
   -H "Authorization: Bearer $SANDSTORM_API_KEY"
 ```
 
 ## `GET /health`
 
-Returns the service version and status:
-
-```json
-{
-  "status": "ok",
-  "version": "0.8.0"
-}
-```
-
-Add `?deep=true` to verify configured API keys and the selected sandbox runtime. With the
-current E2B runtime, deep checks validate E2B reachability.
+Public. Returns `status` and the installed package `version`. Add `?deep=true`
+to check for the presence of the Anthropic and E2B keys and test E2B API
+reachability. An unreachable E2B API sets `status` to `degraded` while HTTP
+status stays 200. Run `ds doctor` for preflight checks, including E2B and
+direct Anthropic credentials.
 
 ## `POST /webhooks/e2b`
 
-Receives E2B runtime sandbox lifecycle events such as `created`, `updated`, and `killed`.
+Records sandbox lifecycle notifications. Set `SANDSTORM_WEBHOOK_SECRET`
+or use [automatic registration](configuration.md#webhooks). When a secret
+is set, the handler verifies the `e2b-signature` header and returns HTTP
+401 for a bad signature. Without a secret the endpoint accepts unsigned
+requests.
 
-- Verifies HMAC-SHA256 signatures when `SANDSTORM_WEBHOOK_SECRET` is set
-- Used automatically when `webhook_url` is configured in `sandstorm.json`
-- Can also be exercised with `ds webhook test`
-- E2B-only lifecycle helper; it applies when `runtime.provider` is `e2b` or omitted
+## Event endpoints
+
+- [`POST /ag-ui`](openbot.md) streams isolated text replies for clients such as
+  OpenBot. Install the `agui` extra and set a server key. It is included in
+  the Docker image.
+- `POST /slack/events` receives [Slack](slack.md) events, commands and
+  interactions. The Slack extra, bot token and signing secret are required.
+- [Webhook triggers](triggers.md) use their configured paths and secrets.
