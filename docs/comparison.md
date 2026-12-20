@@ -1,71 +1,93 @@
 # Sandstorm, Claude Tag, Viktor or Grok Team Bots?
 
-The first decision is who will run your agent. If you want a vendor to handle
-hosting and upgrades, start with the managed options below. If you want to
-change **what the agent remembers, what counts as evidence and which actions
-require a person**, try Sandstorm.
+**Choose [Sandstorm](../README.md) if you want to own your team's AI assistant
+in Slack.** Change the [MIT-licensed code](../LICENSE), choose a
+[model provider](multi-llm.md), connect tools and decide which actions need
+[approval](slack.md#approve-selected-tools). The [company brain](company-brain.md)
+is optional.
 
-The [MIT-licensed project](../LICENSE) includes the Slack app, knowledge index,
-approval policy and execution code. You run the service, maintain a persistent
-volume and pay for the model and E2B. [See where data travels](faq-vs-managed-agents.md#where-does-our-data-go).
+You operate the app and its storage. Live agent tasks use E2B, the Claude Agent
+SDK and your model endpoint. [See where data travels](faq-vs-managed-agents.md#where-does-our-data-go).
+Sandstorm has no native Microsoft Teams app. Claude Tag and Viktor both offer
+features Sandstorm lacks, especially for shared work and automation.
 
-[Compare Slack agents](#compare-the-same-job) · [Explore open projects](#what-we-learned-from-open-projects) · [Run the same pilot](#what-to-prove-before-choosing)
+## What you can do in Slack
 
-## Compare the same job
+- **Work together.** Ask for research, compare files or draft a report. Teammates
+  can stop a run. Another mention in the [same thread](slack.md#what-happens-in-a-busy-thread)
+  waits for the current request to finish.
+- **Schedule a follow-up.** Use [`/routine`](routines.md) for a reminder or recurring task.
+  Delivery defaults to a DM. Use `/routine here` in an internal public channel
+  you and Sandstorm have joined. You can run, pause, resume or delete a routine.
+  To change its instructions or time, replace it.
+- **Connect accounts.** Operators set up [project tools](configuration.md#mcp-servers)
+  with `ds add`. With optional [Composio](https://docs.composio.dev/docs/sessions/create-and-reuse),
+  [`/my-apps`](personal-apps.md) connects personal accounts for read-only requests in DMs. It supports
+  Linear, Notion and five Google Workspace apps (Gmail, Calendar, Drive, Sheets
+  and Docs). Operators can allow additional read tools. Personal connections
+  stay out of channel requests and routines.
 
-Operations agrees on a pilot in Slack. Engineering reports that the tests passed.
-Support still owes a sign-off. The question is **“Can we launch?”** Give each
-agent the [same two messages](company-brain.md#walk-through-a-decision) and
-trace its answer to the evidence. In Sandstorm, run `/brain lockers` and
-choose **DM me a progress check**.
+## Where the managed products go further
 
-| Product | When it makes sense | What to check in a pilot |
-| --- | --- | --- |
-| [Claude Tag](https://support.claude.com/en/articles/15594475-what-is-claude-tag) | You want a managed teammate in Slack. It can schedule its own follow-ups. Owners can edit channel and workspace memory and review task activity. | Ask it to follow up with Support next week. Sandstorm's private progress check runs on request. Operators can configure [scheduled tasks](triggers.md). |
-| [Viktor](https://viktor.com/docs/data-and-privacy) | You want a hosted agent with integrations, skills and routines. Its [Slack policy](https://viktor.com/legal/integrations) permits an initial look back of roughly 90 days when joining a channel. | Ask about a decision made before installation. Sandstorm starts learning on invitation. Eligible [live Slack search](https://docs.slack.dev/apis/web-api/real-time-search-api/) can find earlier public messages. |
-| [Grok Team Bots](https://docs.grok.com/grok-bot/team-bots) | You want shared workflows across Slack and other surfaces, with owner or manager review of collaborators' proposed lessons. Grok Bot also offers a [persistent cloud computer and handoffs between bots](https://docs.grok.com/grok-bot/overview). | Change a shared lesson, then run a task with someone else's account. Compare the review and credential model. Sandstorm learns eligible public references automatically and uses operator-configured integration credentials. |
-| [Sandstorm](../README.md) | You want to own the Slack application, knowledge rules and run history, reuse a skill across providers and decide when a tool pauses. | Change or forget a source, repeat the question, then decline a file write. Inspect both the Slack response and the stored data. |
+**[Claude Tag](https://claude.com/docs/claude-tag/concepts/how-it-works)** lets
+anyone in a Slack channel redirect a running task by replying in its thread. You
+can also use a [personal connector in a channel](https://claude.com/docs/claude-tag/concepts/personal-connectors)
+and review the result before sharing it. Its [routines](https://claude.com/docs/claude-tag/users/proactivity)
+can watch a channel or follow a pull request.
 
-For a shared agent, compare Grok **Team Bots** separately from
+**Viktor** supports [Microsoft Teams](https://viktor.com/microsoft-teams) and
+lets you [edit routines in chat](https://viktor.com/docs/scheduled-tasks),
+[react to app events](https://viktor.com/docs/event-triggers) and
+[share a connection with selected teammates](https://viktor.com/docs/integration-permissions).
+In Sandstorm an operator can configure [webhooks and Slack reactions](triggers.md).
+Viktor [may retrieve about 90 days of prior messages](https://viktor.com/legal/integrations)
+on joining a channel. Sandstorm starts learning when invited. Its optional
+[live search](company-brain.md#three-sources-three-boundaries) can find older public messages.
+
+**[Grok Team Bots](https://docs.grok.com/grok-bot/team-bots)** let owners and
+managers review lessons proposed by collaborators. Compare this with Sandstorm's
+automatic indexing of eligible public Slack messages and its
+[correct and forget controls](company-brain.md#correct-forget-or-stop-learning).
+Grok also offers [handoffs between bots and a persistent cloud computer](https://docs.grok.com/grok-bot/overview).
+For a shared assistant, evaluate Team Bots separately from
 [connecting a personal Grok Bot to Slack](https://docs.grok.com/grok-bot/slack).
-Shared memory, who can change it and whose apps a task uses matter more here than the model name.
 
-This comparison draws on product documentation and open repositories reviewed on
-20 December 2026. Features and access tiers change. We have no independent benchmark
-of these products' answer quality.
+These are documented capabilities as of 20 December 2026. We haven't benchmarked
+answer quality across products.
 
 ## What we learned from open projects
 
-Several projects already build serious team agents. These are the design choices
-you can inspect, reuse or change in Sandstorm.
-
-| Project | Design worth studying | How it shows up here |
-| --- | --- | --- |
-| [CopilotKit OpenBot](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/README.md#L90-L117) | Its MIT application template connects to a backend distributed as images and separately licensed Intelligence. It supports [external agents](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/docs/agent-frameworks.md#L18-L31), [approval cards](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/docs/approvals.md#L102-L152) and [routine previews](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/api/openapi/bot-admin-routine-drafts.yaml#L209-L230). | Use the official [AG-UI adapter](openbot.md) for stateless text, [preview a trigger](triggers.md) without executing it and review a specific tool call in Slack. The full Slack agent works without an OpenBot service. |
-| [Supermemory Company Brain](https://github.com/supermemoryai/company-brain/tree/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2) | The Apache-2.0 app uses Supermemory for storage. Its [read scopes](https://github.com/supermemoryai/company-brain/blob/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2/src/brain/memory/read-scope.ts#L6-L31) and [handling of delayed edits](https://github.com/supermemoryai/company-brain/blob/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2/src/brain/slack/event-store.ts#L300-L353) make good review cases. | [The index](../src/sandstorm/brain.py) tracks the original workspace, channel and message version. [Reads](../src/sandstorm/slack_brain.py) use current access. An old event cannot restore a forgotten entry. |
-| [Paradigm Centaur](https://github.com/paradigmxyz/centaur/tree/9726372e15fc64722ec55125bba8e244177434d2) | A Slack teammate running in Kubernetes sandboxes. Its [company-context skill](https://github.com/paradigmxyz/centaur/blob/9726372e15fc64722ec55125bba8e244177434d2/.agents/skills/company-context/SKILL.md) checks indexed context against live sources across systems. | Treat a match as a pointer. Sandstorm checks Slack twice, including before releasing a sourced answer. If approval lives in a separate system, a Slack-only progress check must leave it unconfirmed. |
-| [OpenClaw](https://docs.openclaw.ai/channels/slack) | Its [workspace memory](https://docs.openclaw.ai/concepts/memory) is readable Markdown. A person can inspect and edit what the agent uses. | Give people direct control. Use **Home → Browse knowledge** to inspect and change entries. Keep reusable procedures in [plain skill files](../examples/company-agent/skills/decision-to-rollout/SKILL.md). |
+- **[CopilotKit OpenBot](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/README.md#L90-L117)**
+  pairs an MIT app template with separately licensed Intelligence. You can
+  [connect Sandstorm over AG-UI](openbot.md) for stateless text. Compare OpenBot's
+  [approval cards](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/docs/approvals.md#L102-L152)
+  and [test runs](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/api/openapi/bot-admin-routine-drafts.yaml#L209-L230)
+  with Sandstorm's Slack approvals and [offline trigger previews](triggers.md#preview-a-reaction).
+- **[Supermemory Company Brain](https://github.com/supermemoryai/company-brain/tree/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2)**
+  separates [who can read a memory](https://github.com/supermemoryai/company-brain/blob/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2/src/brain/memory/read-scope.ts#L6-L31)
+  from where it was written. Sandstorm checks current access and its
+  [index](../src/sandstorm/brain.py) prevents a delayed event from restoring a forgotten entry.
+- **[Paradigm Centaur](https://github.com/paradigmxyz/centaur/blob/9726372e15fc64722ec55125bba8e244177434d2/.agents/skills/company-context/SKILL.md)**
+  checks indexed context against live sources across apps. Sandstorm
+  [rechecks Slack evidence](../src/sandstorm/slack_brain.py) before posting.
+  A Slack progress check can't confirm an approval recorded only in another app.
+- **[OpenClaw](https://docs.openclaw.ai/concepts/memory)** keeps workspace memory
+  in editable Markdown. In Sandstorm, review entries in **Home → Browse knowledge**
+  and keep reusable procedures in [Markdown skills](../examples/company-agent/skills/decision-to-rollout/SKILL.md).
 
 ## What to prove before choosing
 
-Run [the locker pilot](../examples/company-agent/README.md) in a test channel.
-Use the same evidence for each product.
+Give each assistant the same test data and two test accounts.
 
-1. **Find the decision.** Ask who owns the scanner test. A useful answer names Jo,
-   cites the original message and distinguishes Eli's suggestion from a commitment.
-2. **Control the audience.** Ask in another channel. Verify that the shared answer
-   contains no details from the source channel. Check the requester's private view.
-3. **Review the work.** Request a rollout file with approval required for `Write`.
-   Decline once. Approve a fresh request and inspect the file. Neither action counts
-   as Support signing off.
-4. **Check the outcome.** Post a passing scan result. Ask what is still blocked.
-   The remaining item is Support approval. Edit or forget the original decision
-   and confirm the next lookup reflects the change.
-5. **Change the runtime.** Reuse the same skill and policy with a second
-   [provider](multi-llm.md). Check tool use, citations, cost and latency again.
-
-The longer-term goal is to carry one decision through assigned work, an authorized
-change and verified completion across systems. Today's built-in checks read Slack.
-Connecting another system requires a configured tool, suitable permissions and a
-separate action request. Sandstorm has no automatic cross-system reconciliation,
-personal OAuth broker or fleet of background workers.
+1. **Files.** Attach two price lists. Ask for a CSV of changed prices.
+   Verify each change and try declining a file write with approval enabled.
+2. **Account access.** Give only one person access to a test document.
+   Ask for it in each person's DM, then in a shared channel. Check both the
+   answer and the account that fetched it.
+3. **Follow-ups.** Schedule a weekly brief. Verify the destination
+   and local time, run it once, then pause it and check the next delivery.
+4. **Evidence.** Try the [fictional locker pilot](../examples/company-agent/README.md).
+   Jo's tests passed. Support still owes a sign-off. Ask what's missing, follow
+   the citations, then change the source and ask again.
+5. **Portability.** Run the same skill and approval policy with another
+   provider. Compare the output, cost and time to finish.
