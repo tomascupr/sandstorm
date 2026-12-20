@@ -14,7 +14,7 @@ dependencies = [
     "pydantic>=2.14.4,<3",
     "python-dotenv>=1.2.4",
     "click>=8.5.1",
-    "croniter>=8.0.0",
+    "croniter>=8.0.1",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
