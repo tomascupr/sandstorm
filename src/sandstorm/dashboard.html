@@ -1,212 +1,133 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sandstorm Dashboard</title>
-<style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
-    background: #0d1117;
-    color: #c9d1d9;
-    padding: 24px;
-    min-height: 100vh;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 24px;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  h1 {
-    font-size: 20px;
-    font-weight: 600;
-    color: #e6edf3;
-  }
-  .stats {
-    display: flex;
-    gap: 16px;
-    font-size: 13px;
-    color: #8b949e;
-  }
-  .stats span { white-space: nowrap; }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-  thead th {
-    text-align: left;
-    padding: 8px 12px;
-    border-bottom: 1px solid #21262d;
-    color: #8b949e;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  tbody td {
-    padding: 8px 12px;
-    border-bottom: 1px solid #161b22;
-    vertical-align: top;
-  }
-  tbody tr:hover { background: #161b22; }
-  .status-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    margin-right: 6px;
-    vertical-align: middle;
-  }
-  .status-running { background: #d29922; }
-  .status-completed { background: #3fb950; }
-  .status-error { background: #f85149; }
-  .prompt-cell {
-    max-width: 320px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .run-id {
-    font-family: monospace;
-    color: #8b949e;
-  }
-  .cost { color: #3fb950; }
-  .error-text { color: #f85149; font-size: 12px; }
-  .time-cell { white-space: nowrap; color: #8b949e; }
-  .empty-state {
-    text-align: center;
-    padding: 64px 24px;
-    color: #484f58;
-    font-size: 15px;
-  }
-  @media (max-width: 768px) {
-    body { padding: 12px; }
-    table { font-size: 12px; }
-    thead th, tbody td { padding: 6px 8px; }
-    .prompt-cell { max-width: 160px; }
-    .hide-mobile { display: none; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Run history · Sandstorm</title>
+  <link rel="icon" href="/assets/sandstorm-icon.png">
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script type="module" src="/static/dashboard.js"></script>
 </head>
 <body>
-<header>
-  <h1>Sandstorm Runs</h1>
-  <div class="stats" id="stats"></div>
-</header>
-<div id="content">
-  <div class="empty-state">Loading...</div>
-</div>
-<script>
-const AUTH_REQUIRED_MESSAGE =
-  'Run history is private when API auth is enabled. Use an authenticated GET /runs request instead.';
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><img src="/assets/sandstorm-icon.png" width="34" height="34" alt="">Sandstorm</div>
+      <a href="/docs">API docs <span aria-hidden="true">↗</span></a>
+      <button id="lock" hidden>Lock</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <h1>Run history</h1>
+      <div class="sync" id="sync" hidden>
+        <span id="updated"></span>
+        <button id="live" aria-pressed="true"><span class="dot"></span>Auto-refresh</button>
+        <button title="Refresh now" aria-label="Refresh now" id="refresh">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
+            <path d="M20 6v5h-5M4 18v-5h5M19.5 10a8 8 0 0 0-14-3M4.5 14a8 8 0 0 0 14 3"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <p role="status" id="notice"></p>
+    <noscript>Enable JavaScript to see the run monitor or request GET /runs directly.</noscript>
+    <form method="post" id="unlock" class="panel" hidden>
+      <h2>Unlock history</h2>
+      <p>Run history is private when API auth is enabled. Use this server’s Sandstorm API key.
+        The dashboard keeps it in memory until you lock the page or reload.</p>
+      <label for="key">Sandstorm API key</label>
+      <div class="password">
+        <input type="password" id="key" autocomplete="current-password" required>
+        <button type="button" id="show" aria-pressed="false">Show key</button>
+      </div>
+      <button class="primary">Unlock</button>
+    </form>
+    <div id="monitor" hidden>
+      <section class="summary" aria-label="Filter by outcome">
+        <button data-filter="all" aria-pressed="true">All runs<strong>0</strong></button>
+        <button data-filter="running" aria-pressed="false">Running<strong>0</strong></button>
+        <button data-filter="completed" aria-pressed="false">Completed<strong>0</strong></button>
+        <button data-filter="error" aria-pressed="false">Failed<strong>0</strong></button>
+        <button data-filter="stopped" aria-pressed="false">Stopped<strong>0</strong></button>
+        <div class="cost">Reported cost<strong id="cost">—</strong></div>
+      </section>
+      <div class="tools" id="tools">
+        <label class="sr" for="search">Search by prompt, ID or model</label>
+        <input type="search" id="search" placeholder="Search by prompt, ID or model" autocomplete="off">
+        <label class="sr" for="origin">Source</label>
+        <select id="origin">
+          <option value="all">All sources</option>
+          <option value="slack">Slack</option>
+          <option value="api">API</option>
+          <option value="trigger">Trigger</option>
+        </select>
+        <span id="count" role="status"></span>
+      </div>
+      <div id="history" role="region" aria-label="Recent runs" tabindex="0">
+        <table>
+          <caption class="sr">Latest 200 runs on this server, newest first. Select a request for details.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Request</th>
+              <th scope="col">Status</th>
+              <th scope="col">Source</th>
+              <th scope="col">Model</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Cost</th>
+              <th scope="col">Started</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="empty" class="panel" hidden>
+        <h2>No runs yet</h2>
+        <p>Send your first request to <code>POST /query</code> or mention Sandstorm in Slack
+          when it’s connected to this server. Live runs use your model and sandbox accounts.</p>
+        <a href="/docs#/default/query_query_post">Explore the API <span aria-hidden="true">↗</span></a>
+      </div>
+      <div id="no-results" class="panel" hidden>
+        <h2>No matching runs</h2>
+        <button id="reset">Clear filters</button>
+      </div>
+      <footer>Latest 200 runs on this server. Times are local. Costs include reported model charges only.</footer>
+    </div>
+    <button id="retry" hidden>Try again</button>
+  </main>
 
-async function fetchRuns() {
-  try {
-    const res = await fetch('/runs');
-    if (res.status === 401) {
-      renderUnavailable(AUTH_REQUIRED_MESSAGE);
-      return;
-    }
-    if (!res.ok) {
-      renderUnavailable('Dashboard data is temporarily unavailable.');
-      return;
-    }
-    const runs = await res.json();
-    render(runs);
-  } catch (e) {
-    renderUnavailable('Dashboard data is temporarily unavailable.');
-  }
-}
+  <template id="row">
+    <tr>
+      <th scope="row"><button class="request"><span></span><code></code></button></th>
+      <td data-field="Status"><span class="badge"></span></td>
+      <td data-field="Source"></td>
+      <td data-field="Model"></td>
+      <td data-field="Duration"></td>
+      <td data-field="Cost"></td>
+      <td data-field="Started"></td>
+    </tr>
+  </template>
 
-function renderUnavailable(message) {
-  const content = document.getElementById('content');
-  const stats = document.getElementById('stats');
-  content.innerHTML = `<div class="empty-state">${esc(message)}</div>`;
-  stats.innerHTML = '';
-}
-
-function render(runs) {
-  const content = document.getElementById('content');
-  const stats = document.getElementById('stats');
-
-  if (!runs.length) {
-    content.innerHTML = '<div class="empty-state">No runs yet. Send a POST to /query to get started.</div>';
-    stats.innerHTML = '';
-    return;
-  }
-
-  const total = runs.length;
-  const running = runs.filter(r => r.status === 'running').length;
-  const completed = runs.filter(r => r.status === 'completed').length;
-  const errors = runs.filter(r => r.status === 'error').length;
-  const totalCost = runs.reduce((s, r) => s + (r.cost_usd || 0), 0);
-
-  stats.innerHTML = `
-    <span>${total} total</span>
-    <span>${running} running</span>
-    <span>${completed} completed</span>
-    <span>${errors} errors</span>
-    <span>$${totalCost.toFixed(4)} total cost</span>
-  `;
-
-  let html = `<table>
-    <thead><tr>
-      <th>Status</th>
-      <th>Run ID</th>
-      <th>Prompt</th>
-      <th>Model</th>
-      <th class="hide-mobile">Turns</th>
-      <th>Cost</th>
-      <th>Duration</th>
-      <th class="hide-mobile">Time</th>
-    </tr></thead><tbody>`;
-
-  for (const run of runs) {
-    const safeStatus = esc(run.status);
-    const dotClass = 'status-' + (run.status || '').replace(/[^a-z]/g, '');
-    const duration = run.duration_secs != null ? run.duration_secs.toFixed(1) + 's' : '-';
-    const cost = run.cost_usd != null ? '$' + run.cost_usd.toFixed(4) : '-';
-    const turns = run.num_turns != null ? run.num_turns : '-';
-    const time = formatTime(run.started_at);
-    const model = run.model || '-';
-
-    html += `<tr>
-      <td><span class="status-dot ${dotClass}"></span>${safeStatus}</td>
-      <td class="run-id">${esc(run.id)}</td>
-      <td class="prompt-cell" title="${esc(run.prompt)}">${esc(run.prompt)}</td>
-      <td>${esc(model)}</td>
-      <td class="hide-mobile">${turns}</td>
-      <td class="cost">${cost}</td>
-      <td>${duration}</td>
-      <td class="time-cell hide-mobile">${time}</td>
-    </tr>`;
-    if (run.error) {
-      html += `<tr><td></td><td colspan="7" class="error-text">${esc(run.error)}</td></tr>`;
-    }
-  }
-
-  html += '</tbody></table>';
-  content.innerHTML = html;
-}
-
-function formatTime(iso) {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function esc(s) {
-  if (!s) return '';
-  const el = document.createElement('span');
-  el.textContent = s;
-  return el.innerHTML;
-}
-
-fetchRuns();
-setInterval(fetchRuns, 3000);
-</script>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="bar">
+      <h2 id="detail-title">Run details</h2>
+      <button id="close" autofocus>Close</button>
+    </div>
+    <p id="prompt"></p>
+    <p id="error" hidden></p>
+    <dl id="fields"></dl>
+    <p role="status" id="outcome"></p>
+    <div class="actions">
+      <button id="copy">Copy run ID</button>
+      <button class="danger" id="stop" hidden>Stop run</button>
+    </div>
+    <div id="confirm" hidden>
+      <p>Stop this run? Work already done in connected tools will remain.</p>
+      <div class="actions">
+        <button id="keep">Keep running</button>
+        <button class="danger" id="cancel">Confirm stop</button>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -15,6 +15,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sse_starlette.sse import EventSourceResponse
 
 from . import _LOG_DATEFMT, _LOG_FORMAT, __version__, cancellation, telemetry
@@ -285,12 +286,25 @@ if find_spec("ag_ui") is not None:
     app.include_router(ag_ui_router)
 
 
-_DASHBOARD_HTML = (Path(__file__).parent / "dashboard.html").read_text()
+_PACKAGE = Path(__file__).parent
+_DASHBOARD_HTML = (_PACKAGE / "dashboard.html").read_text(encoding="utf-8")
+app.mount("/static", StaticFiles(directory=_PACKAGE / "static"), name="static")
+app.mount("/assets", StaticFiles(directory=_PACKAGE / "assets"), name="assets")
 
 
 @app.get("/", summary="Dashboard", description="Runs dashboard UI.", response_class=HTMLResponse)
 async def dashboard():
-    return HTMLResponse(_DASHBOARD_HTML)
+    return HTMLResponse(
+        _DASHBOARD_HTML,
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                "form-action 'none'; object-src 'none'"
+            ),
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get(

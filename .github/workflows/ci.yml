@@ -38,10 +38,13 @@ jobs:
       - name: Lint, format and type check
         if: matrix.python == '3.14'
         run: |
-          uv run --no-sync ruff check src/ tests/ build_template.py
-          uv run --no-sync ruff format --check src/ tests/ build_template.py
+          uv run --no-sync ruff check src/ tests/ build_template.py scripts/check_dashboard.py
+          uv run --no-sync ruff format --check src/ tests/ build_template.py scripts/check_dashboard.py
           uv run --no-sync pyright src/sandstorm/
       - run: uv run --no-sync pytest -ra tests/
+      - name: Exercise the dashboard in Chrome with a local test server
+        if: matrix.python == '3.14'
+        run: uv run --no-sync --with playwright==1.66.1 python scripts/check_dashboard.py
 
   build:
     name: Core tests and installed wheel
@@ -74,7 +77,10 @@ jobs:
           assert find_spec("httpx_sse") is None
           assert find_spec("ag_ui") is None
           package = files("sandstorm")
-          for path in ("runner.mjs", "slack-manifest.yaml", "starters/general-assistant/sandstorm.json"):
+          for path in (
+              "runner.mjs", "slack-manifest.yaml", "starters/general-assistant/sandstorm.json",
+              "dashboard.html", "static/dashboard.css", "static/dashboard.js", "assets/sandstorm-icon.png",
+          ):
               assert package.joinpath(path).is_file(), path
           PY
 

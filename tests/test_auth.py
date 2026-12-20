@@ -168,8 +168,9 @@ class TestHealthEndpoint:
 class TestRunsEndpointAuth:
     """Run history should follow the same auth rules as /query."""
 
-    def test_runs_require_auth_when_enabled(self, client):
-        response = client.get("/runs")
+    @pytest.mark.parametrize("path", ["/runs", "/runs?view=summary&limit=200"])
+    def test_runs_require_auth_when_enabled(self, client, path):
+        response = client.get(path)
         assert response.status_code == 401
         assert response.headers["WWW-Authenticate"] == "Bearer"
 
@@ -178,10 +179,23 @@ class TestRunsEndpointAuth:
         assert response.status_code == 200
         assert isinstance(response.json(), list)
 
-    def test_dashboard_remains_public_with_auth_enabled(self, client):
+    def test_dashboard_remains_public_with_auth_enabled(self, client, valid_token):
         response = client.get("/")
         assert response.status_code == 200
         assert "text/html" in response.headers["content-type"]
+        assert "default-src 'self'" in response.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert response.headers["cache-control"] == "no-store"
+        assert valid_token not in response.text
+        for path in (
+            "/static/dashboard.css",
+            "/static/dashboard.js",
+            "/assets/sandstorm-icon.png",
+        ):
+            assert path in response.text
+            asset = client.get(path)
+            assert asset.status_code == 200
+            assert valid_token.encode() not in asset.content
 
 
 class TestEdgeCases:

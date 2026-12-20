@@ -89,6 +89,21 @@ can return `subtype: "success"` with `is_error: true`. Sandstorm also accepts
 produces `error_max_turns` or `error_max_budget_usd`. Check the run history
 before repeating work after a broken connection.
 
+## Run history in the browser
+
+Open [the dashboard](http://127.0.0.1:8000/) on a local server. On a remote
+server, use HTTPS. With API auth enabled, enter a server key to unlock the
+latest 200 runs. The page keeps the key in memory. **Lock** clears the screen
+and key. Anyone with the key can see runs across users and invoke the API.
+
+Select an outcome or source, then search by prompt, ID or model. The total
+includes only the reported model costs for visible rows. Open a request to
+inspect an error, copy its ID or stop an active run. Stopping asks the worker
+to cancel. It cannot undo completed actions. Auto-refresh pauses while you
+read the details and while the tab is hidden.
+
+![Run history with six fictional requests across Slack, API and triggers](assets/run-history.png)
+
 ## `GET /runs`
 
 Returns a JSON array, newest first. `limit` defaults to 50 and accepts 1 to
