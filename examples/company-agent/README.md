@@ -6,6 +6,10 @@ changed after the test. The [example decision](decision.json) and link are ficti
 
 ## Preview without credentials
 
+Use `ds demo` from any directory for a guided preview. Sandstorm bundles
+`decision.json` and `sandstorm.json` in its builds. Copy this example to
+a separate project before replacing the fictional data or adding settings.
+
 From the repository root, render the same prompt the Slack reaction would send.
 
 ```bash

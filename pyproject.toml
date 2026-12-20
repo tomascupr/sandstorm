@@ -71,6 +71,10 @@ artifacts = [
     "src/sandstorm/starters/**/*",
 ]
 
+[tool.hatch.build.targets.wheel.force-include]
+"examples/company-agent/decision.json" = "sandstorm/company-agent/decision.json"
+"examples/company-agent/sandstorm.json" = "sandstorm/company-agent/sandstorm.json"
+
 [project.scripts]
 duvo-sandstorm = "sandstorm.cli:cli"
 ds = "sandstorm.cli:cli"

@@ -4,12 +4,16 @@
 !README.md
 !pyproject.toml
 !uv.lock
+!examples/company-agent/decision.json
+!examples/company-agent/sandstorm.json
 !src/sandstorm/**/*.py
 !src/sandstorm/py.typed
 !src/sandstorm/dashboard.html
 !src/sandstorm/runner.mjs
 !src/sandstorm/slack-manifest.yaml
 !src/sandstorm/assets/*.png
+!src/sandstorm/static/*.css
+!src/sandstorm/static/*.js
 !src/sandstorm/starters/**/README.md
 !src/sandstorm/starters/**/SKILL.md
 !src/sandstorm/starters/*/sandstorm.json

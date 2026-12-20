@@ -13,6 +13,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY README.md LICENSE ./
 COPY src/sandstorm/ src/sandstorm/
+COPY examples/company-agent/ examples/company-agent/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --extra slack --extra telemetry --extra agui
 

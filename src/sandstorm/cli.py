@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 
 from . import __version__
+from .cli_demo import demo
 from .cli_project import add, get_env_value, upsert_env_file
 from .cli_runs import _cli_request, _run_cli_agent, cancel, query, replay
 from .cli_slack import slack
@@ -234,10 +235,31 @@ def _print_init_next_steps(
 @click.group(cls=_DefaultQueryGroup)
 @click.version_option(version=__version__, prog_name="sandstorm")
 def cli() -> None:
-    """Sandstorm — Run Claude agents in E2B sandboxes."""
+    """Run an AI teammate in Slack or from your terminal.
+
+    \b
+    Try it offline
+      ds demo                   Preview a Slack decision. No keys required.
+      ds demo --prompt          Inspect the exact request.
+
+    \b
+    Start a local project
+      ds init                   Choose a starter and set up credentials.
+      cd general-assistant      Enter the default starter directory.
+      ds doctor                 Check provider, sandbox and Slack status.
+      ds "Draft a launch plan"  Run a live task in an E2B sandbox.
+
+    \b
+    Chat in Slack
+      ds slack setup            Create an app and save tokens.
+      ds slack verify           Check installed permissions.
+      ds slack start            Start the bot in Socket Mode.
+
+    Live tasks use E2B and a model provider and can incur charges.
+    """
 
 
-for command in (add, cancel, query, replay, slack, webhook):
+for command in (add, cancel, demo, query, replay, slack, webhook):
     cli.add_command(command)
 cli.add_command(query, name="run")
 
