@@ -7,9 +7,13 @@ import json
 import urllib.error
 import urllib.request
 
+from e2b import ConnectionConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, Field
 
-E2B_WEBHOOK_API = "https://api.e2b.app/events/webhooks"
+
+def api_url(path: str) -> str:
+    """Resolve the same E2B endpoint as sandbox creation, after loading project settings."""
+    return f"{ConnectionConfig().api_url.rstrip('/')}/{path.lstrip('/')}"
 
 
 class LifecycleEvent(BaseModel):
@@ -59,7 +63,7 @@ def webhook_request(
 
     Raises E2BApiError on HTTP errors or connection failures.
     """
-    url = f"{E2B_WEBHOOK_API}{path}"
+    url = api_url(f"/events/webhooks{path}")
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
     body = json.dumps(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)

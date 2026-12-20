@@ -24,6 +24,7 @@ from .auth import load_api_keys, verify_api_token
 from .config import load_project_dotenv as load_dotenv
 from .config import load_sandstorm_config
 from .e2b_api import LifecycleEvent, verify_webhook_signature, webhook_request
+from .e2b_api import api_url as e2b_api_url
 from .memory import memory_store
 from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES, QueryRequest
 from .outcome import RunOutcome
@@ -385,7 +386,7 @@ async def health(deep: bool = Query(False, description="Run deep health checks")
     result["checks"]["e2b_api_key"] = bool(os.environ.get("E2B_API_KEY"))
 
     def check_e2b() -> None:
-        with urllib.request.urlopen("https://api.e2b.dev/health", timeout=5):
+        with urllib.request.urlopen(e2b_api_url("/health"), timeout=5):
             pass
 
     try:

@@ -145,10 +145,11 @@ curl --fail -X POST "http://127.0.0.1:8000/runs/$RUN_ID/cancel" \
 ## `GET /health`
 
 Public. Returns `status` and the installed package `version`. Add `?deep=true`
-to check for the presence of the Anthropic and E2B keys and test E2B API
-reachability. An unreachable E2B API sets `status` to `degraded` while HTTP
-status stays 200. Run `ds doctor` for preflight checks, including E2B and
-direct Anthropic credentials.
+to check for the presence of the Anthropic and E2B keys and test the E2B API
+endpoint selected by the installed SDK. An unreachable E2B API sets `status`
+to `degraded` while HTTP status stays 200. A missing Anthropic key is normal
+with other providers. Run `ds doctor` to check the selected provider's
+configuration, E2B access and direct Anthropic credentials when applicable.
 
 ## `POST /webhooks/e2b`
 
