@@ -61,20 +61,29 @@ class TestRequestCancellation:
         assert asyncio.run(_go()) is True
 
 
-class TestRunStoreHelper:
-    def test_find_in_flight_run(self, tmp_path):
-        from sandstorm.store import RunStore
+def test_active_run_remains_cancellable_outside_recent_history(
+    client_no_auth, tmp_path, monkeypatch
+):
+    from sandstorm import main
+    from sandstorm.store import RunStore
 
-        store = RunStore(path=tmp_path / "runs.jsonl")
-        store.create(
-            id="r1",
-            prompt="x",
-            model=None,
-            team_id="T1",
-            channel_id="C1",
-            thread_ts="1.0",
-        )
-        assert store.find_in_flight_run("T1", "C1", "1.0").id == "r1"
-        store.complete(id="r1")
-        # After complete, status transitions to "completed" -> not in-flight
-        assert store.find_in_flight_run("T1", "C1", "1.0") is None
+    path = tmp_path / "runs.jsonl"
+    store = RunStore(path, maxlen=2)
+    monkeypatch.setattr(main, "run_store", store)
+    active = store.create("slow", "long request", None)
+    signal = register_run("slow")
+    try:
+        for i in range(3):
+            run = store.create(f"fast{i}", "brief request", None)
+            store.complete(run.id)
+
+        assert [r["id"] for r in store.list()] == ["fast2", "fast1"]
+        response = client_no_auth.post("/runs/slow/cancel")
+        assert response.status_code == 200 and signal.is_set()
+        assert store.find_most_recent(lambda r: r.status == "running") is active
+        store.fail("slow", "cancelled by user")
+        assert store.get("slow") is None
+        assert RunStore(path).get("slow").error == "cancelled by user"
+        assert RunStore(path, maxlen=2).list() == store.list()
+    finally:
+        unregister_run("slow")

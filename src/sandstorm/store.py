@@ -6,9 +6,11 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from heapq import heappop, heappush
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from typing import Literal
+
+from .cancellation import is_registered
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,9 @@ class RunStore:
         self._path = Path(path)
         self._maxlen = maxlen
         self._index: OrderedDict[str, Run] = OrderedDict()
+        # A long run can outlive its place in the dashboard. Keep it addressable
+        # for cancellation and persistence only until its terminal event.
+        self._older_active: dict[str, Run] = {}
         self._load_from_file()
 
     def _compact(self, line_count: int) -> None:
@@ -148,7 +153,9 @@ class RunStore:
         )
         self._index[id] = run
         if len(self._index) > self._maxlen:
-            self._index.popitem(last=False)
+            key, oldest = self._index.popitem(last=False)
+            if oldest.status == "running" and is_registered(key):
+                self._older_active[key] = oldest
         return run
 
     def complete(
@@ -164,7 +171,7 @@ class RunStore:
         error: str | None = None,
     ) -> None:
         """Record reported usage for every terminal outcome. Only successes can resume."""
-        run = self._index.get(id)
+        run = self._index.get(id) or self._older_active.pop(id, None)
         if run is None:
             logger.warning("RunStore.complete: unknown run id=%s", id)
             return
@@ -182,7 +189,7 @@ class RunStore:
         self.complete(id, duration_secs=duration_secs, error=error)
 
     def set_feedback(self, id: str, feedback: str, user: str) -> None:
-        run = self._index.get(id)
+        run = self.get(id)
         if run is None:
             logger.warning("RunStore.set_feedback: unknown run id=%s", id)
             return
@@ -196,31 +203,14 @@ class RunStore:
 
     def get(self, run_id: str) -> Run | None:
         """Return the Run with this id, or None. O(1)."""
-        return self._index.get(run_id)
+        return self._index.get(run_id) or self._older_active.get(run_id)
 
     def find_most_recent(self, predicate: Callable[[Run], bool]) -> Run | None:
         """Return the most recent Run matching the predicate, or None."""
-        for run in reversed(self._index.values()):
+        for run in chain(reversed(self._index.values()), reversed(self._older_active.values())):
             if predicate(run):
                 return run
         return None
-
-    def find_in_flight_run(
-        self, team_id: str | None, channel_id: str, thread_ts: str
-    ) -> Run | None:
-        """Return the most recent running Run in this Slack thread, if any.
-
-        Used by the /cancel slash command and App Home to find the run the
-        user wants to cancel in the current thread.
-        """
-        return self.find_most_recent(
-            lambda r: (
-                r.team_id == team_id
-                and r.channel_id == channel_id
-                and r.thread_ts == thread_ts
-                and r.status == "running"
-            )
-        )
 
     def find_thread_session(
         self, team_id: str | None, channel_id: str, thread_ts: str
