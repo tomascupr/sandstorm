@@ -1,27 +1,53 @@
-# Company knowledge in Slack
+# How Sandstorm builds your company brain
 
-Sandstorm learns where a decision lives. When someone asks about it, the bot
-checks the current source, cites the message and lets a person correct or forget
-the entry. The knowledge store runs on your server.
+When someone writes “Jo owns the scanner test” in Slack, your next hire should
+be able to find Jo without knowing which channel to search.
+
+Sandstorm keeps a small index on your server. It learns from new posts in
+internal public channels you invite it to, even when nobody mentions the bot.
+When you ask a question, Sandstorm goes back to Slack to check the original
+messages and your access to them. You can follow the links in the answer,
+and the author or an admin can correct or forget an entry.
 
 ## Walk through a decision
 
-Invite Sandstorm to an approved internal public test channel. As a person, post
-the following fictional message without mentioning the bot.
+Try this with a [test app](slack.md#install-a-test-app) in an approved internal
+public channel. You can also [read the sample report](../examples/company-agent/rollout-check.md)
+without installing anything.
 
-> Decision: Pilot pickup lockers at North depot for 20 customers on 18 May.
-> Jo owns the scanner test due 14 May. Launch requires a passing test and Support approval.
+### The launch decision
 
-1. Open **Home → Browse knowledge**, search for `lockers` or type `/brain lockers`.
-   Check the source link and decision ID. These results are private.
-2. Choose **DM me a plan**. The private reply should separate promises from
-   proposals and cite the decision.
-3. Post **I ran all 20 test scans and they passed** as a human reply to the
-   original decision. Select **DM me a progress check**. Look for an update
-   attributed to the author and an open Support approval.
-4. Use **Correct** to fix the entry or **Forget** to remove it. Only the original
-   author and workspace admins or owners with verified access can do this.
-   Retry the question in a fresh DM to test the change.
+Post this fictional decision as a new message from your own account, without
+mentioning Sandstorm.
+
+> Decision: Pilot pickup lockers at North depot for 20 customers on 18 May 2027.
+> Jo owns the scanner test due 14 May. Launch requires a passing test and Support
+> approval. Eli suggested covering support on 17 May.
+
+Open **Home → Browse knowledge** or run `/brain lockers`. Look for a link to
+your post and a decision ID. Only you see the results. Choose **DM me a plan**.
+Check that Jo owns the test and Eli's suggestion is still open.
+
+### The scanner update
+
+In the example, Jo replies to the decision on 14 May. Post this reply in the
+original thread to try it yourself.
+
+> I ran all 20 test scans and they passed.
+
+Run `/brain lockers` again and choose **DM me a progress check**. The reply
+should credit the person who posted the update. The test passed. The thread
+still has no evidence of Support approval. Open both citations to check.
+
+### Try a different outcome
+
+Have a teammate playing Support reply **Support approves the 18 May
+pilot at North depot.** Repeat the check. Both launch conditions now have
+evidence. The new reply should appear in the citations.
+
+Try **Correct** to change the pilot size or **Forget** to remove the entry.
+Only the original author and workspace admins or owners with verified access
+can do this. Ask again in a fresh DM to see what changed.
 
 You can also send `Plan ID` or `Check ID` in a DM or the decision's source channel.
 Replace `ID` with the 12-character ID from `/brain`. A check uses up to four recent

@@ -1,14 +1,21 @@
-# From a Slack decision to a rollout plan
+# Can we launch the locker pilot?
 
-A team decides to pilot pickup lockers for 20 customers. Jo has a scanner test to run.
-Support still needs to approve the launch. Turn the decision into a file, then check what
-changed after the test. The [example decision](decision.json) and link are fictional.
+Jo ran all 20 scans. Every one passed. Can the team launch on 18 May?
+
+**[Read the sample progress report](rollout-check.md)** and follow its links back
+to the two messages. The example is fictional. It shows why a passing test
+still leaves a decision for Support.
+
+Try the [private check](#check-the-decision-privately) to get a cited DM. To
+give the team a file, try the [clipboard reaction](#try-it-in-a-slack-test-channel)
+with the included [rollout skill](skills/decision-to-rollout/SKILL.md).
 
 ## Preview without credentials
 
-Use `ds demo` from any directory for a guided preview. Sandstorm bundles
-`decision.json` and `sandstorm.json` in its builds. Copy this example to
-a separate project before replacing the fictional data or adding settings.
+With the CLI installed, run `ds demo` from any directory for a guided preview.
+Sandstorm bundles the [decision](decision.json) and [configuration](sandstorm.json)
+in its builds. Copy this example to a separate project before replacing the
+fictional data or adding settings.
 
 From the repository root, render the same prompt the Slack reaction would send.
 
@@ -30,13 +37,14 @@ enables only the Skill, Read and Write tools. It has no integrations for changin
 
 1. Replace `CEXAMPLE01` in both JSON files with the test channel ID. Keep the channel list
    populated so the reaction works only where you expect it. Start with `ds slack start`.
-2. Post the decision text as a new message. React to it with `:clipboard:` or reply in its
+2. Post the [decision text](../../docs/company-brain.md#the-launch-decision) as a new message.
+   React to it with `:clipboard:` or reply in its
    thread with **@Sandstorm Thread only: Draft a rollout plan file from the decision above.**
    Either route requests a file visible in the thread. Use one route per draft.
 3. Expect a Markdown plan with Jo's deadline, both launch conditions and the source.
    Eli's availability is a suggestion. The team has yet to confirm coverage.
 4. In the same thread, send **@Sandstorm Thread only: Check the rollout against this update
-   and make a new file. Jo passed all 20 test scans on 14 May. Support hasn't replied.**
+   and write rollout-check.md. Jo passed all 20 test scans on 14 May. Support hasn't replied.**
    The test should be closed and Support approval should still block the launch. If the
    earlier plan is unavailable, attach a copy to the request.
 
