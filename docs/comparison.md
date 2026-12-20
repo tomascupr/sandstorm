@@ -1,24 +1,23 @@
-# Which company agent should you choose?
+# Sandstorm, Claude Tag, Viktor or Grok Team Bots?
 
-**Build the AI that runs your company. Own it.**
+The first decision is who will run your agent. If you want a vendor to handle
+hosting and upgrades, start with the managed options below. If you want to
+change **what the agent remembers, what counts as evidence and which actions
+require a person**, try Sandstorm.
 
-Sandstorm starts with a job that crosses teams. Operations agrees on a pilot in Slack.
-Engineering owns a test. Support still owes a sign-off. A week later, someone asks
-whether they can launch. The useful answer names who committed to what, links to the
-latest evidence and says which decision is still missing.
+The [MIT-licensed project](../LICENSE) includes the Slack app, knowledge index,
+approval policy and execution code. You run the service, maintain a persistent
+volume and pay for the model and E2B. [See where data travels](faq-vs-managed-agents.md#where-does-our-data-go).
 
-Choose Sandstorm if you want to inspect and change **what the agent remembers, what
-counts as evidence and which actions require a person**. The project is
-[MIT licensed](../LICENSE). The company knowledge index is a local SQLite file.
-The Slack app, approval policy, skill files and execution code live in your checkout.
-You operate a service and pay for the model and E2B. The [runtime guide](faq-vs-managed-agents.md)
-explains where data travels.
+[Compare Slack agents](#compare-the-same-job) · [Explore open projects](#what-we-learned-from-open-projects) · [Run the same pilot](#what-to-prove-before-choosing)
 
 ## Compare the same job
 
-This assessment uses product documentation and open repositories reviewed on
-20 December 2026. Features and access tiers change. We have no independent benchmark
-of these products' answer quality.
+Operations agrees on a pilot in Slack. Engineering reports that the tests passed.
+Support still owes a sign-off. The question is **“Can we launch?”** Give each
+agent the [same two messages](company-brain.md#walk-through-a-decision) and
+trace its answer to the evidence. In Sandstorm, run `/brain lockers` and
+choose **DM me a progress check**.
 
 | Product | When it makes sense | What to check in a pilot |
 | --- | --- | --- |
@@ -30,6 +29,10 @@ of these products' answer quality.
 For a shared agent, compare Grok **Team Bots** separately from
 [connecting a personal Grok Bot to Slack](https://docs.grok.com/grok-bot/slack).
 Shared memory, who can change it and whose apps a task uses matter more here than the model name.
+
+This comparison draws on product documentation and open repositories reviewed on
+20 December 2026. Features and access tiers change. We have no independent benchmark
+of these products' answer quality.
 
 ## What we learned from open projects
 
@@ -49,7 +52,7 @@ Run [the locker pilot](../examples/company-agent/README.md) in a test channel.
 Use the same evidence for each product.
 
 1. **Find the decision.** Ask who owns the scanner test. A useful answer names Jo,
-   cites the original message and distinguishes Eli's offer from a commitment.
+   cites the original message and distinguishes Eli's suggestion from a commitment.
 2. **Control the audience.** Ask in another channel. Verify that the shared answer
    contains no details from the source channel. Check the requester's private view.
 3. **Review the work.** Request a rollout file with approval required for `Write`.

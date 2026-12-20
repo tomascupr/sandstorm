@@ -1,32 +1,39 @@
-# Getting started
+# Your first Sandstorm task
+
+Follow a launch decision from a Slack message to a checklist you can share.
+You can [preview the result](../examples/company-agent/rollout-check.md)
+and run the demo without an account. Live tasks use E2B and a model provider.
+If you already have a project, [skip to Slack setup](#connect-a-slack-test-workspace).
 
 ## Try a decision from Slack
 
-Start at the root of this checkout with Python 3.11 or newer and
-[uv](https://docs.astral.sh/uv/). The first sync installs the CLI and
-Slack dependencies. The demo then runs offline without credentials.
+From the root of this checkout, use [uv](https://docs.astral.sh/uv/) and
+Python 3.11 or newer. The first run installs the locked dependencies.
+
+```bash
+uv run --locked ds demo
+uv run --locked ds demo --prompt
+```
+
+Look for **scanner** and **lockers** in the topic list. A teammate can
+find the decision later using either word. The second command prints
+the exact request a clipboard reaction would send in the
+[example project](../examples/company-agent/README.md). Both previews
+work offline after installation.
+
+## Start a project
+
+Install the Slack integration and activate the CLI in this shell.
 
 ```bash
 uv sync --locked --extra slack
 source .venv/bin/activate
-ds demo
-ds demo --prompt
 ```
 
-A fictional team is piloting pickup lockers. The demo shows the topics
-Sandstorm identifies locally and what a clipboard reaction would request.
-`--prompt` prints the exact request with the message quoted as evidence.
-Neither command connects to Slack, calls a model or creates a sandbox.
-See the [company agent example](../examples/company-agent/README.md) to
-try the same workflow in a test channel.
-
-Keep this shell active when you change directories. You can omit
+Keep the environment active when you change directories. You can omit
 `--extra slack` for CLI use alone. To add the [Python client](client.md)
 later, run `uv sync --locked --extra slack --extra client` at the checkout
-root. Include every extra you want to keep on each sync. Use
-`uv run --no-sync ds demo` at the root if you prefer to skip activation.
-
-## Start a project
+root. Include every extra you want to keep on each sync.
 
 From a directory where you want to create a project, run `ds init`.
 Accept the default starter for the commands below.

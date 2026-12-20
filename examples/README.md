@@ -1,47 +1,50 @@
-# Advanced examples
+# What will your team ask Sandstorm to do?
 
-Start with `ds init` for the default onboarding path. The examples in this directory are more
-opinionated patterns you can borrow once you want a tighter workflow than the starter catalog.
-
-## Starter map
-
-| If you want to start with... | Use `ds init` | Then look at these advanced examples |
-|------------------------------|---------------|--------------------------------------|
-| A flexible general-purpose agent | `general-assistant` | `company-agent`, `code-reviewer`, `repo-migration` |
-| Research briefs and market scans | `research-brief` | `competitive-analysis`, `content-brief` |
-| Document analysis and extraction | `document-analyst` | - |
-| Support or issue queue triage | `support-triage` | `issue-triage` |
-| API extraction from docs | `api-extractor` | `docs-to-openapi` |
-| Security reviews | `security-audit` | `security-auditor` |
-
-## Advanced patterns
-
-| Example | When to use it | Key features |
-|---------|----------------|--------------|
-| [Company Agent](company-agent/) | Turn a Slack decision into a rollout file and check what still blocks launch | Portable skill, offline preview, reaction, optional approval |
-| [Competitive Analysis](competitive-analysis/) | Research competitors with a more opinionated market-analysis schema | `output_format`, WebFetch, WebSearch |
-| [Content Brief](content-brief/) | Generate a search-driven content brief | `output_format`, WebSearch |
-| [Issue Triage](issue-triage/) | Triage uploaded issue exports with a stricter engineering rubric | `output_format`, `allowed_tools`, file uploads |
-| [Code Reviewer](code-reviewer/) | Produce a structured code-review report with severity and fixes | `output_format`, `allowed_tools`, file uploads |
-| [Repo Migration](repo-migration/) | Plan a staged migration without write access | `output_format`, `allowed_tools`, file uploads |
-| [Docs to OpenAPI](docs-to-openapi/) | Crawl docs and generate a draft OpenAPI spec | `output_format`, WebFetch, Write |
-| [Security Auditor](security-auditor/) | Run a multi-agent audit with an OWASP skill baked into the project | `agents`, `skills_dir`, `allowed_tools` |
-
-## Typical workflow
+Start with the [locker pilot](company-agent/README.md). One thread has enough
+evidence to show what passed, who owns the next decision and what still blocks
+launch. [Read the sample report](company-agent/rollout-check.md) or preview the
+request from the repository root with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-pip install duvo-sandstorm
-ds init research-brief
+uv run --locked ds demo
+```
 
-# When you need a narrower pattern, switch to an advanced example
+## Choose a starting point
+
+Use `ds init` to create a project from a starter. Each example in this directory
+is also a complete project with its own tools and instructions. Open the linked
+files to see which choices you want to keep.
+
+| Job | Starter for `ds init` | What to borrow |
+| --- | --- | --- |
+| Take a decision from Slack to a plan | `general-assistant` | [A clipboard reaction, reusable skill and one-time approval](company-agent/README.md) |
+| Choose a vendor | `research-brief` | [Structured competitor profiles](competitive-analysis/README.md) and a [research brief](content-brief/README.md) |
+| Extract risks from a report | `document-analyst` | [Questions for a transcript, report or deck](../src/sandstorm/starters/document-analyst/README.md) |
+| Decide which tickets need a reply today | `support-triage` | [A rubric for uploaded ticket exports](issue-triage/README.md) |
+| Review a change | `code-review` | [A review format](code-reviewer/README.md) and [a read-only migration plan](repo-migration/README.md) |
+| Document an API | `api-extractor` | [An OpenAPI draft from published docs](docs-to-openapi/README.md) |
+| Review application security | `security-audit` | [The existing project configuration](security-auditor/README.md) |
+
+## Run a research comparison
+
+From the repository root, activate the CLI and enter the example directory.
+The [configuration](competitive-analysis/sandstorm.json) defines the research
+questions and the shape of the result.
+
+```bash
+uv sync --locked --inexact
+source .venv/bin/activate
 cd examples/competitive-analysis
+```
+
+Set `E2B_API_KEY` and your [model credentials](../docs/multi-llm.md) in this
+directory's private `.env` or export them in the shell. The next command starts
+a paid task.
+
+```bash
 ds "Compare Vercel, Netlify, and Cloudflare Pages as deployment platforms"
 ```
 
-## Make your own
-
-1. Start with the closest `ds init` starter.
-2. Tighten the prompt, schema, or tool budget for your use case.
-3. Add skills or sub-agents only when the workflow really needs them.
-
-See [docs/configuration.md](../docs/configuration.md) for the full config reference.
+To adapt the comparison for your team, copy the example to your own project
+without credentials. Change [the output fields](../docs/configuration.md#structured-output)
+to match the criteria you use to choose a supplier.
