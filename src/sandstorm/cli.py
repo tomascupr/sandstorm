@@ -6,6 +6,7 @@ import os
 import shlex
 import sys
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 
 import click
@@ -17,7 +18,7 @@ from .cli_project import add, get_env_value, read_env_values, upsert_env_file
 from .cli_runs import _cli_request, _run_cli_agent, cancel, query, replay
 from .cli_slack import slack
 from .cli_webhook import webhook
-from .config import _PROVIDER_ENV_KEYS
+from .config import _PROVIDER_ENV_KEYS, load_sandstorm_config
 from .config import load_project_dotenv as load_dotenv
 from .starter_catalog import (
     StarterDefinition,
@@ -25,6 +26,7 @@ from .starter_catalog import (
     resolve_starter,
     scaffold_files,
 )
+from .triggers import TriggerDefinition, load_triggers, render_prompt
 
 
 class _DefaultQueryGroup(click.Group):
@@ -448,55 +450,46 @@ def trigger() -> None:
     """List and test Sandstorm triggers defined in sandstorm.json."""
 
 
+def _project_triggers() -> list[TriggerDefinition]:
+    """Read trigger definitions without loading credentials or contacting services."""
+    try:
+        config = load_sandstorm_config()
+        if config is None:
+            raise click.ClickException("No sandstorm.json in the current directory.")
+        return load_triggers(config)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @trigger.command("list")
 def trigger_list() -> None:
-    """List active triggers with their next fire time."""
-    load_dotenv()
-    from .config import load_sandstorm_config
-    from .triggers import load_triggers
-
-    config = load_sandstorm_config()
-    if config is None:
-        click.echo("No sandstorm.json in the current directory.")
-        raise SystemExit(1)
-
-    try:
-        triggers = load_triggers(config)
-    except ValueError as exc:
-        click.echo(f"Invalid triggers: {exc}", err=True)
-        raise SystemExit(1) from exc
-
+    """List configured triggers and the next scheduled run in UTC."""
+    triggers = _project_triggers()
     if not triggers:
         click.echo("No triggers defined.")
         return
 
-    from datetime import UTC as _UTC
-    from datetime import datetime as _dt
-
-    from croniter import croniter
-
+    now = datetime.now(UTC)
     click.echo(f"{'Name':<24} {'Type':<8} {'Details':<40} Next fire")
     click.echo("-" * 90)
-    for t in triggers:
-        if t.type == "cron":
-            now = _dt.now(_UTC)
-            nxt = croniter(t.schedule or "", now).get_next(_dt)
-            next_str = nxt.strftime("%Y-%m-%d %H:%M:%S UTC")
-            click.echo(f"{t.name:<24} {t.type:<8} {t.schedule or '':<40} {next_str}")
-        elif t.type == "webhook":
-            secret_str = "secret-required" if t.secret else "OPEN (no secret)"
-            details = f"{t.path or ''} ({secret_str})"
-            click.echo(f"{t.name:<24} {t.type:<8} {details:<40} on-demand")
-        else:  # reaction
-            ch = ",".join(t.channels) or "<any channel>"
-            details = f":{t.emoji or ''}: in {ch}"
-            click.echo(f"{t.name:<24} {t.type:<8} {details:<40} on-reaction")
+    for item in triggers:
+        if item.type == "cron":
+            details = item.schedule or ""
+            scheduled = item.next_fire(now)
+            when = scheduled.strftime("%Y-%m-%d %H:%M:%S UTC") if scheduled else "finished"
+        elif item.type == "webhook":
+            secret = "secret-required" if item.secret else "OPEN (no secret)"
+            details = f"{item.path} ({secret})"
+            when = "on-demand"
+        else:
+            channels = ",".join(item.channels) or "<any channel>"
+            details = f":{item.emoji}: in {channels}"
+            when = "on-reaction"
+        click.echo(f"{item.name:<24} {item.type:<8} {details:<40} {when}")
 
 
-def _trigger_preview(trigger, fixture: Path | None) -> str:
+def _trigger_preview(trigger: TriggerDefinition, fixture: Path | None) -> str:
     """Render the same trigger prompt as an incoming event, without contacting any service."""
-    from .triggers import render_prompt
-
     if trigger.type == "cron":
         if fixture is not None:
             raise click.UsageError("Cron triggers have no event data. Omit --fixture.")
@@ -565,21 +558,11 @@ def _trigger_preview(trigger, fixture: Path | None) -> str:
 )
 def trigger_test(name: str, dry_run: bool, fixture: Path | None, output_dir: Path | None) -> None:
     """Run NAME directly with live tools, or use --dry-run to preview the template."""
-    from .config import load_sandstorm_config
-    from .triggers import load_triggers
-
     if fixture is not None and not dry_run:
         raise click.UsageError("--fixture requires --dry-run.")
     if dry_run and output_dir is not None:
         raise click.UsageError("--output-dir requires a live run. Omit it for a preview.")
-    try:
-        config = load_sandstorm_config()
-        if config is None:
-            raise click.ClickException("No sandstorm.json in the current directory.")
-        triggers = load_triggers(config)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-
+    triggers = _project_triggers()
     match = next((t for t in triggers if t.name == name), None)
     if match is None:
         choices = ", ".join(t.name for t in triggers) or "(none)"

@@ -151,10 +151,42 @@ def test_missing_trigger_and_empty_prompt_fail_clearly(preview):
     assert "empty" in preview("raw").stderr
 
 
-def test_invalid_config_fails_clearly(preview):
-    Path("sandstorm.json").write_text("bad JSON")
-    result = preview("issue")
-    assert result.exit_code == 1 and "Cannot read sandstorm.json" in result.stderr
+@pytest.mark.parametrize("args", [["list"], ["test", "issue", "--dry-run"]])
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (None, "No sandstorm.json"),
+        ("bad JSON", "Cannot read sandstorm.json"),
+        ('{"triggers": [{"name": "issue"}]}', "type must be"),
+        (
+            '{"triggers":[{"name":"bad","type":"cron","prompt":"x","schedule":"0 0 31 2 *"}]}',
+            "invalid cron schedule",
+        ),
+    ],
+)
+def test_trigger_commands_explain_configuration_errors(project, args, config, message):
+    if config is None:
+        Path("sandstorm.json").unlink()
+    else:
+        Path("sandstorm.json").write_text(config)
+    result = project.invoke(cli, ["trigger", *args])
+    assert result.exit_code == 1 and message in result.stderr
+    assert not result.stdout and "Traceback" not in result.stderr
+
+
+def test_list_needs_no_credentials_and_keeps_secret_values_private(project, preview):
+    result = project.invoke(cli, ["trigger", "list"])
+    assert result.exit_code == 0, result.stderr
+    assert "UTC" in result.stdout and "secret-required" in result.stdout
+    assert ":clipboard: in C123" in result.stdout
+    assert "configured-secret" not in result.output and "HOOK_SECRET" not in result.output
+
+
+def test_list_distinguishes_finished_schedules_from_upcoming_runs(project):
+    task = {"name": "old", "type": "cron", "prompt": "draft", "schedule": "0 0 1 1 * 0 2022"}
+    Path("sandstorm.json").write_text(json.dumps({"triggers": [task]}))
+    result = project.invoke(cli, ["trigger", "list"])
+    assert result.exit_code == 0 and "finished" in result.stdout
 
 
 @pytest.mark.parametrize("subtype", ["success", "error_max_turns"])
