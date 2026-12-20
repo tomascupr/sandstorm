@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 # Shared pattern for validating skill and agent names
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 WINDOWS_DRIVE_ABS_PATH_PATTERN = re.compile(r"^[a-zA-Z]:[\\/]")
+MAX_INPUT_FILES = 20
+MAX_TEXT_BYTES = 10_000_000
 
 PROVIDER_TOGGLE_KEYS = (
     "CLAUDE_CODE_USE_VERTEX",
@@ -192,10 +194,10 @@ class QueryRequest(BaseModel):
     def validate_file_paths(cls, v: dict[str, str] | None) -> dict[str, str] | None:
         if v is None:
             return v
-        if len(v) > 20:
-            raise ValueError(f"Too many files: {len(v)} (max 20)")
+        if len(v) > MAX_INPUT_FILES:
+            raise ValueError(f"Too many files: {len(v)} (max {MAX_INPUT_FILES})")
         total_size = sum(len(content.encode()) for content in v.values())
-        if total_size > 10_000_000:  # 10MB
+        if total_size > MAX_TEXT_BYTES:
             raise ValueError(f"Total file size {total_size:,} bytes exceeds 10MB limit")
         safe = {}
         for path, content in v.items():
@@ -205,6 +207,11 @@ class QueryRequest(BaseModel):
             normalized = normpath(path).lstrip("/")
             if not normalized or normalized.startswith("..") or normalized == ".":
                 raise ValueError(f"Path traversal not allowed: {path}")
+            if normalized in safe or any(
+                name.startswith(normalized + "/") or normalized.startswith(name + "/")
+                for name in safe
+            ):
+                raise ValueError(f"Upload contains conflicting file paths near {path!r}.")
             safe[normalized] = content
         return safe
 

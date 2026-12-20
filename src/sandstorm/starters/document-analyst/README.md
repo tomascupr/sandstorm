@@ -21,4 +21,5 @@ ds "Summarize this transcript and extract risks plus next steps" -f notes.txt
 2. Update the prompts to match the kinds of documents your team handles most often.
 3. Leave the base `system_prompt` alone unless you want to change the document analysis role itself.
 
-For text files, use `-f` with the CLI. For PDF, DOCX, PPTX, or other binary inputs, use the API or Slack upload flow.
+The CLI accepts UTF-8 text with `-f`. The HTTP API accepts text in `files`.
+For PDF, DOCX, PPTX and other binary files, attach the original to your Slack message.

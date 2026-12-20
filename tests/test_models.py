@@ -69,6 +69,18 @@ class TestApiKeyResolution:
 
 
 class TestFileValidation:
+    @pytest.mark.parametrize(
+        "paths",
+        [
+            ("a/b.csv", "a/./b.csv"),
+            ("a", "a/b.csv"),
+            ("a/b.csv", "a"),
+        ],
+    )
+    def test_file_paths_must_have_distinct_destinations(self, paths):
+        with pytest.raises(ValidationError, match="conflicting file paths"):
+            QueryRequest(prompt="test", files={paths[0]: "first", paths[1]: "second"})
+
     def test_path_traversal_rejected(self):
         with pytest.raises(ValidationError, match="Path traversal not allowed"):
             QueryRequest(prompt="test", files={"../etc/passwd": "evil"})

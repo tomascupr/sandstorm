@@ -9,11 +9,10 @@ from collections.abc import Iterator
 from os.path import splitext
 from urllib.parse import urlsplit
 
+from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES
+
 logger = logging.getLogger(__name__)
 
-# The file count and UTF-8 byte budget must also satisfy QueryRequest.files.
-_MAX_FILES = 20
-_MAX_TEXT_BYTES = 10_000_000
 _MAX_TOTAL_BYTES = 50 * 1024 * 1024
 
 
@@ -141,7 +140,7 @@ async def _download_thread_files(
     binary_files: dict[str, bytes] = {}
     seen: set[str] = set()
     total_left = _MAX_TOTAL_BYTES
-    text_left = _MAX_TEXT_BYTES
+    text_left = MAX_TEXT_BYTES
 
     def warn(reason: str) -> None:
         if warnings is not None:
@@ -155,8 +154,8 @@ async def _download_thread_files(
             aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session,
         ):
             for index, file in enumerate(_attachments(messages, bot_user_id)):
-                if index >= _MAX_FILES:
-                    warn(f"Skipped remaining attachments after the first {_MAX_FILES} files.")
+                if index >= MAX_INPUT_FILES:
+                    warn(f"Skipped remaining attachments after the first {MAX_INPUT_FILES} files.")
                     break
                 try:
                     filename, data, is_text = await _attachment_data(

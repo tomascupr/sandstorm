@@ -17,6 +17,7 @@ from e2b import AuthenticationException, SandboxException
 from pydantic import ValidationError
 
 from . import _LOG_DATEFMT, _LOG_FORMAT
+from .cli_files import read_inputs
 from .config import load_project_dotenv as load_dotenv
 from .models import QueryRequest
 from .outcome import RunOutcome
@@ -153,8 +154,8 @@ def _run_cli_agent(request: QueryRequest, request_id: str, *, json_output: bool)
     "-f",
     "file_paths",
     multiple=True,
-    type=click.Path(exists=True, dir_okay=False, resolve_path=True),
-    help="File to upload to the sandbox (repeatable).",
+    type=click.Path(exists=True, dir_okay=False, resolve_path=True, path_type=Path),
+    help="Upload UTF-8 text files (repeatable, 20 files and 10 MB combined).",
 )
 def query(
     prompt: str,
@@ -165,58 +166,18 @@ def query(
     anthropic_api_key: str | None,
     e2b_api_key: str | None,
     openrouter_api_key: str | None,
-    file_paths: tuple[str, ...],
+    file_paths: tuple[Path, ...],
 ) -> None:
     """Run a one-off agent query in a sandbox."""
     load_dotenv()
-
     configure_logging()
-
-    files: dict[str, str] | None = None
-    if file_paths:
-        files = {}
-        cwd = Path.cwd()
-        # Match QueryRequest.validate_file_paths: 10 MB per file and 20 files
-        # total. Guarding here avoids a p.read_text() OOM on huge files before
-        # Pydantic's validator would reject the request.
-        _CLI_MAX_FILE_BYTES = 10 * 1024 * 1024
-        _CLI_MAX_FILE_COUNT = 20
-        if len(file_paths) > _CLI_MAX_FILE_COUNT:
-            click.echo(
-                f"Error: too many files ({len(file_paths)}, max {_CLI_MAX_FILE_COUNT})",
-                err=True,
-            )
-            raise SystemExit(1)
-        for fp in file_paths:
-            p = Path(fp)
-            try:
-                size = p.stat().st_size
-            except OSError as exc:
-                click.echo(f"Error: cannot stat {p}: {exc}", err=True)
-                raise SystemExit(1) from exc
-            if size > _CLI_MAX_FILE_BYTES:
-                click.echo(
-                    f"Error: {p.name} is {size:,} bytes (max {_CLI_MAX_FILE_BYTES:,})",
-                    err=True,
-                )
-                raise SystemExit(1)
-            try:
-                rel_path = p.relative_to(cwd)
-            except ValueError:
-                rel_path = Path(p.name)
-            key = str(rel_path)
-            try:
-                files[key] = p.read_text()
-            except UnicodeDecodeError as exc:
-                click.echo(f"Error: {key} is not a text file", err=True)
-                raise SystemExit(1) from exc
 
     request = _cli_request(
         prompt=prompt,
         model=model,
         max_turns=max_turns,
         timeout=timeout,
-        files=files,
+        files=read_inputs(file_paths),
         anthropic_api_key=anthropic_api_key,
         e2b_api_key=e2b_api_key,
         openrouter_api_key=openrouter_api_key,

@@ -120,7 +120,7 @@ def test_http_error_or_unavailable_info_does_not_hide_other_files(client, sessio
 
 
 def test_bots_and_repeated_file_ids_do_not_consume_file_slots(client, session, monkeypatch):
-    monkeypatch.setattr(slack_files, "_MAX_FILES", 2)
+    monkeypatch.setattr(slack_files, "MAX_INPUT_FILES", 2)
     session.get.side_effect = [_response(b"one"), _response(b"two")]
     warnings = []
     messages = [
@@ -137,7 +137,7 @@ def test_bots_and_repeated_file_ids_do_not_consume_file_slots(client, session, m
 
 
 def test_stream_and_inline_text_limits_count_utf8_bytes(client, session, monkeypatch):
-    monkeypatch.setattr(slack_files, "_MAX_TEXT_BYTES", 4)
+    monkeypatch.setattr(slack_files, "MAX_TEXT_BYTES", 4)
     client.files_info.return_value = {"content": "ČČ"}
     session.get.side_effect = [_response(b"hi"), _response(b"h", b"el", b"lo"), _response(b"ok")]
     text, binary, warnings = _download(
