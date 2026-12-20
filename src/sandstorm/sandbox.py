@@ -5,11 +5,13 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from functools import partial
 from importlib.resources import files as pkg_files
 from pathlib import Path
+from typing import Protocol
 
 from e2b import (
     AsyncCommandHandle,
@@ -33,6 +35,7 @@ from .files import (
 from .models import QueryRequest
 from .outcome import RunOutcome
 from .telemetry import (
+    _NoOpTracer,
     get_tracer,
     record_agent_execution,
     record_sandbox_creation,
@@ -100,6 +103,41 @@ _RUNNER_COMMAND = (
 _GCP_CREDENTIALS_SANDBOX_PATH = "/home/user/.config/gcloud/service_account.json"
 _Emit = Callable[[str], Awaitable[None]]
 _ApproveTool = Callable[[str, dict], Awaitable[bool]]
+_ReadTool = Callable[[str, dict], Awaitable[str]]
+_APP_ERROR = "Personal app lookup failed"
+
+
+class PersonalTools(Protocol):
+    """A read-only connection already scoped to one owner and one app by the host."""
+
+    @property
+    def tools(self) -> list[dict]: ...
+
+    async def execute(self, name: str, arguments: dict) -> str: ...
+
+
+def _app_catalog(connection: PersonalTools) -> list[dict]:
+    # Never serialize the connection itself or pass through other backend fields.
+    catalog = []
+    seen = set()
+    for tool in connection.tools:
+        name = tool.get("name")
+        description = tool.get("description")
+        schema = tool.get("input_schema")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", name)
+            or name in seen
+            or not isinstance(description, str)
+            or not isinstance(schema, dict)
+            or schema.get("type") != "object"
+        ):
+            raise ValueError("Invalid personal app tool")
+        seen.add(name)
+        catalog.append({"name": name, "description": description, "input_schema": schema})
+    if not catalog:
+        raise ValueError("Missing personal app tools")
+    return catalog
 
 
 def _read_gcp_credentials(request: QueryRequest) -> str | None:
@@ -141,11 +179,14 @@ async def _create_sandbox(
     api_key: str | None,
     timeout: int,
     request_id: str,
+    *,
+    private: bool = False,
 ) -> tuple[AsyncSandbox, bool]:
     """Acquire the sandbox before doing any work that may need cleanup."""
     # The server loads its project .env after importing this module.
     template = os.environ.get("SANDSTORM_TEMPLATE") or TEMPLATE
-    with get_tracer().start_as_current_span(
+    tracer = _NoOpTracer() if private else get_tracer()
+    with tracer.start_as_current_span(
         "sandbox.create", attributes={"sandstorm.template": template}
     ) as span:
         start = time.monotonic()
@@ -180,10 +221,16 @@ async def _create_sandbox(
 
 
 async def _release(
-    sbx: AsyncSandbox, request_id: str, *, pause: bool, cancelled: asyncio.Event | None
+    sbx: AsyncSandbox,
+    request_id: str,
+    *,
+    pause: bool,
+    cancelled: asyncio.Event | None,
+    private: bool = False,
 ) -> bool:
     """Only a successful pause leaves a reusable, non-billable sandbox."""
-    with get_tracer().start_as_current_span(
+    tracer = _NoOpTracer() if private else get_tracer()
+    with tracer.start_as_current_span(
         "sandbox.cleanup", attributes={"sandstorm.sandbox_id": sbx.sandbox_id}
     ):
         saved = False
@@ -213,19 +260,29 @@ async def _release(
         return saved
 
 
-class _ApprovalBridge:
+class _HostBridge:
     """Keep control records private to one run and its background command."""
 
     def __init__(
-        self, tools: list[str], callback: _ApproveTool | None, cancelled: asyncio.Event | None
+        self,
+        tools: list[str],
+        callback: _ApproveTool | _ReadTool | None,
+        cancelled: asyncio.Event | None,
+        *,
+        personal: bool = False,
     ) -> None:
         self.tools = tools
         self.callback = callback
         self.cancelled = cancelled
+        self.personal = personal
+        self.answered = False
+        self.request_type = "personal_request" if personal else "approval_request"
         self.requests: asyncio.Queue[dict] = asyncio.Queue(_QUEUE_MAXSIZE)
         self.write_lock = asyncio.Lock()
 
     def _selected(self, name: str) -> bool:
+        if self.personal:
+            return name in self.tools
         return any(
             rule in ("*", name)
             or (rule.startswith("mcp__") and rule.endswith("__*") and name.startswith(rule[:-1]))
@@ -234,26 +291,31 @@ class _ApprovalBridge:
 
     async def _answer(self, handle: AsyncCommandHandle[None], request: dict) -> None:
         name, args = request.get("tool_name"), request.get("tool_input")
-        approved = False
+        answer = None
         if (
             self.callback
             and isinstance(name, str)
             and isinstance(args, dict)
             and self._selected(name)
+            and not (self.cancelled and self.cancelled.is_set())
         ):
             try:
                 # The command and sandbox still have their original deadlines.
                 async with asyncio.timeout(_APPROVAL_TIMEOUT):
-                    approved = await self.callback(name, args) is True
+                    answer = await self.callback(name, args)
             except Exception:
                 # Neither prompt arguments nor callback errors belong in logs.
-                approved = False
+                pass
         async with self.write_lock:
-            response = {
-                "type": "approval_decision",
-                "request_id": request["request_id"],
-                "approved": approved and not (self.cancelled and self.cancelled.is_set()),
-            }
+            if self.cancelled and self.cancelled.is_set():
+                return
+            response = {"request_id": request["request_id"]}
+            if self.personal:
+                result = answer if isinstance(answer, str) and answer.strip() else None
+                response.update(type="personal_result", result=result)
+                self.answered |= result is not None
+            else:
+                response.update(type="approval_decision", approved=answer is True)
             await handle.send_stdin(json.dumps(response) + "\n")
 
     async def _respond(self, handle: AsyncCommandHandle[None]) -> None:
@@ -265,7 +327,7 @@ class _ApprovalBridge:
                 request = await self.requests.get()
                 key = request.get("request_id")
                 if not isinstance(key, str) or not key:
-                    raise ValueError("Missing approval request ID")
+                    raise ValueError("Missing host request ID")
                 if key not in seen:
                     seen.add(key)
                     pending.create_task(self._answer(handle, request))
@@ -313,15 +375,18 @@ async def _run_command(
     envs: dict[str, str],
     timeout: int,
     emit: _Emit,
-    approvals: _ApprovalBridge | None,
+    bridge: _HostBridge | None,
     transient_context: str | None,
     text_only: bool,
 ) -> bool:
     """Frame E2B's arbitrary UTF-8 chunks as one complete SDK event per record."""
     pending = ""
     outcome = RunOutcome()
-    private = text_only or transient_context is not None
+    personal = bridge is not None and bridge.personal
+    private = text_only or transient_context is not None or personal
     private_error = "Text response failed" if text_only else "Slack synthesis failed"
+    if personal:
+        private_error = _APP_ERROR
 
     async def on_stdout(chunk: str) -> None:
         nonlocal pending
@@ -330,19 +395,25 @@ async def _run_command(
         for record in records:
             if line := record.strip():
                 event = outcome.consume(line)
-                if private:
+                if event.get("type") in ("approval_request", "personal_request"):
+                    if (
+                        bridge
+                        and event["type"] == bridge.request_type
+                        and not (outcome.received_result or outcome.error)
+                    ):
+                        await bridge.requests.put(event)
+                elif private:
                     # The normal stream can contain replayed input, model
                     # diagnostics, and a session ID. None belong in this reply.
                     if text_only and (delta := _text_delta(event)):
                         await emit(json.dumps(delta))
                     elif event.get("type") == "result" and not outcome.error:
+                        if personal and bridge is not None and not bridge.answered:
+                            raise RuntimeError(_APP_ERROR)
                         keys = ("type", "subtype", "result", "total_cost_usd", "num_turns")
                         await emit(json.dumps({key: event[key] for key in keys if key in event}))
                     elif event.get("type") in ("error", "result"):
                         await emit(json.dumps({"type": "error", "error": private_error}))
-                elif event.get("type") == "approval_request":
-                    if approvals:
-                        await approvals.requests.put(event)
                 elif event:
                     await emit(line)
 
@@ -365,9 +436,9 @@ async def _run_command(
             context = {"type": "transient_context", "context": transient_context}
             await handle.send_stdin(json.dumps(context) + "\n")
             await handle.wait()
-        elif approvals:
+        elif bridge:
             handle = await run(background=True, stdin=True)
-            await approvals.wait(handle)
+            await bridge.wait(handle)
         else:
             await run()
     except CommandExitException:
@@ -402,7 +473,7 @@ async def _execute(
     binary_files: dict[str, bytes],
     gcp_credentials: str | None,
     emit: _Emit,
-    approvals: _ApprovalBridge | None,
+    bridge: _HostBridge | None,
     transient_context: str | None,
 ) -> bool:
     """Run the same setup and execution on a fresh or reconnected sandbox."""
@@ -420,7 +491,9 @@ async def _execute(
 
     envs = _runner_env(request)
     text_only = agent_config.get("text_only", False)
-    if text_only or transient_context is not None:
+    personal = bridge is not None and bridge.personal
+    private = text_only or transient_context is not None or personal
+    if private:
         envs["DISABLE_PROMPT_CACHING"] = "1"
         envs["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     if not agent_config["has_skills"]:
@@ -439,7 +512,7 @@ async def _execute(
     )
 
     marker = None
-    if not text_only and transient_context is None:
+    if not private:
         try:
             marker = await _create_extraction_marker(sbx, request_id)
         except Exception:
@@ -447,7 +520,8 @@ async def _execute(
 
     model = agent_config.get("model")
     start = time.monotonic()
-    with get_tracer().start_as_current_span(
+    tracer = _NoOpTracer() if personal else get_tracer()
+    with tracer.start_as_current_span(
         "agent.execute",
         attributes={
             "sandstorm.model": model or "",
@@ -457,7 +531,7 @@ async def _execute(
     ):
         try:
             if not await _run_command(
-                sbx, envs, agent_config["timeout"], emit, approvals, transient_context, text_only
+                sbx, envs, agent_config["timeout"], emit, bridge, transient_context, text_only
             ):
                 return False
         finally:
@@ -489,6 +563,7 @@ async def run_agent_in_sandbox(
     approval_tools: list[str] | None = None,
     transient_context: str | None = None,
     text_only: bool = False,
+    personal_tools: PersonalTools | None = None,
 ) -> AsyncGenerator[str, None]:
     """Yield one JSON record per event and retain only successfully paused sandbox IDs."""
     signal = cancellation_event(request_id)
@@ -498,12 +573,15 @@ async def run_agent_in_sandbox(
         return
 
     config = load_sandstorm_config() or {}
+    personal = personal_tools is not None
+    if personal and (text_only or transient_context is not None):
+        raise ValueError("Personal app lookups require a separate turn")
     if transient_context is not None:
         if text_only:
             raise ValueError("Text-only turns cannot use Slack search context")
         if not isinstance(transient_context, str) or not transient_context.strip():
             raise ValueError("Missing transient Slack context")
-    if text_only or transient_context is not None:
+    if text_only or transient_context is not None or personal:
         # Stateless turns can neither inherit nor produce an agent workspace.
         # Remove integrations before resolving any MCP credentials or skills.
         keep_alive, sandbox_id, binary_files, approval_tools = False, None, None, None
@@ -523,29 +601,35 @@ async def run_agent_in_sandbox(
         )
         request._memories = ()
     disk_skills = _load_skills_dir(config["skills_dir"]) if config.get("skills_dir") else {}
-    if text_only:
+    bridge = None
+    if text_only or personal_tools is not None:
         # No project instructions, channel context, or memory lookup. Only
-        # server-side inference defaults apply to a stateless text request.
+        # server-side inference defaults apply to these stateless requests.
         agent_config = {
-            "text_only": True,
+            "text_only": text_only,
             "prompt": request.prompt,
             "model": request.model or config.get("model"),
             "timeout": request.timeout or config.get("timeout", 300),
-            "max_turns": 1,
+            "max_turns": 1 if text_only else request.max_turns or config.get("max_turns", 10),
             "max_budget_usd": request.max_budget_usd,
             "allowed_tools": [],
             "has_skills": False,
-            "include_partial_messages": True,
+            "include_partial_messages": text_only,
         }
+        if personal_tools is not None:
+            catalog = _app_catalog(personal_tools)
+            agent_config["personal_tools"] = catalog
+            bridge = _HostBridge(
+                [tool["name"] for tool in catalog], personal_tools.execute, signal, personal=True
+            )
         skills = {}
     else:
         agent_config, skills = _build_agent_config(request, config, disk_skills)
         if transient_context is not None:
             agent_config["ephemeral"] = True
-    approvals = None
     if approval_tools:
         agent_config["approval_tools"] = list(approval_tools)
-        approvals = _ApprovalBridge(agent_config["approval_tools"], approve_tool, signal)
+        bridge = _HostBridge(agent_config["approval_tools"], approve_tool, signal)
     gcp_credentials = _read_gcp_credentials(request)
     timeout = agent_config["timeout"]
 
@@ -571,7 +655,9 @@ async def run_agent_in_sandbox(
         if signal and signal.is_set():
             yield cancelled
             return
-        sbx, fallback = await _create_sandbox(request.e2b_api_key, timeout, request_id)
+        sbx, fallback = await _create_sandbox(
+            request.e2b_api_key, timeout, request_id, private=personal
+        )
     sandbox_started()
     # Async E2B callbacks can await queue space. A separate wake-up signal
     # lets a silent, failed or cancelled command finish even when the queue
@@ -607,7 +693,7 @@ async def run_agent_in_sandbox(
                     binary_files=binary_files or {},
                     gcp_credentials=gcp_credentials,
                     emit=emit,
-                    approvals=approvals,
+                    bridge=bridge,
                     transient_context=transient_context,
                 )
             )
@@ -621,7 +707,12 @@ async def run_agent_in_sandbox(
                 if not queue.empty():
                     yield queue.get_nowait()
                 elif worker.done():
-                    successful = worker.result()
+                    try:
+                        successful = worker.result()
+                    except Exception:
+                        if personal:
+                            raise RuntimeError(_APP_ERROR) from None
+                        raise
                     break
                 else:
                     ready.clear()
@@ -634,7 +725,11 @@ async def run_agent_in_sandbox(
         finally:
             sandbox_stopped()
             saved = await _release(
-                sbx, request_id, pause=keep_alive and successful, cancelled=signal
+                sbx,
+                request_id,
+                pause=keep_alive and successful,
+                cancelled=signal,
+                private=personal,
             )
             if saved and sandbox_id_out is not None:
                 sandbox_id_out.append(sbx.sandbox_id)
