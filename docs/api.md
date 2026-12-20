@@ -56,7 +56,7 @@ Missing or rejected bearer credentials return HTTP 401 when auth is enabled.
 | `allowed_agents`, `allowed_skills` | string arrays | Select names after merging inline definitions. Skills baked into a template remain on disk |
 | `extra_agents`, `extra_skills` | objects | Map names to agent definitions or UTF-8 skill markdown. Names accept letters, digits, underscores and hyphens |
 | `team_id`, `user_id`, `channel_id` | strings | Select [memory](memory.md). Missing team and user IDs default to `__local__`. Channel memory requires a channel ID |
-| `remember` | string | Store a personal memory before execution. It persists even if the run fails |
+| `remember` | string | Store a personal memory before execution. A write failure returns 503 before starting. A saved memory persists even if the run fails |
 | `resume`, `fork_session` | string, boolean | Low-level SDK options. Resuming requires a transcript in the sandbox. An HTTP request does not reconnect a previous run's sandbox |
 | `anthropic_api_key`, `openrouter_api_key`, `e2b_api_key` | strings | Override individual provider keys. Configure endpoint and cloud-provider settings on the server |
 

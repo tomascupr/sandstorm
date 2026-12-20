@@ -198,6 +198,22 @@ class TestRunsEndpointAuth:
             assert valid_token.encode() not in asset.content
 
 
+def test_unavailable_memory_stops_execution_without_disclosing_the_request(
+    client, valid_token, mock_sandbox, caplog
+):
+    with patch("sandstorm.main.memory_store.remember", side_effect=OSError("internal path")):
+        response = client.post(
+            "/query",
+            headers={"Authorization": f"Bearer {valid_token}"},
+            json={"prompt": "go", "remember": "private text"},
+        )
+    assert response.status_code == 503
+    assert "did not start" in response.json()["error"]
+    for text in ("internal path", "private text"):
+        assert text not in response.text + caplog.text
+    mock_sandbox.assert_not_called()
+
+
 class TestEdgeCases:
     """Test edge cases and unusual input scenarios."""
 

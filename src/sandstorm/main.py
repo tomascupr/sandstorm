@@ -310,6 +310,7 @@ async def dashboard():
 
 @app.get(
     "/runs",
+    dependencies=[Depends(verify_api_token)],
     summary="List runs",
     description="Returns recent agent runs, newest first.",
 )
@@ -317,7 +318,6 @@ async def list_runs(
     response: Response,
     limit: int = Query(50, ge=1, le=1000),
     view: Literal["full", "summary"] = "full",
-    token: str | None = Depends(verify_api_token),
 ):
     response.headers["Cache-Control"] = "no-store"
     return run_store.list(limit=limit, summary=view == "summary")
@@ -403,6 +403,7 @@ async def e2b_webhook(request: Request):
 
 @app.post(
     "/query",
+    dependencies=[Depends(verify_api_token)],
     summary="Run agent in sandbox",
     description=(
         "Execute a Claude Agent SDK query in an isolated E2B sandbox."
@@ -410,12 +411,18 @@ async def e2b_webhook(request: Request):
         " including system, assistant, result, and error events."
     ),
 )
-async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
+async def query(request: QueryRequest):
     req_id = uuid.uuid4().hex[:8]
     logger.info("[%s] Query received (%d characters)", req_id, len(request.prompt))
 
     if request.remember:
-        memory_store.remember(request.team_id, request.user_id, request.remember)
+        try:
+            memory_store.remember(request.team_id, request.user_id, request.remember)
+        except OSError:
+            logger.error("[%s] Memory storage unavailable", req_id)
+            return JSONResponse(
+                {"error": "Could not save memory. The run did not start."}, status_code=503
+            )
 
     async def event_generator():
         start = time.monotonic()
@@ -488,13 +495,14 @@ async def query(request: QueryRequest, token: str = Depends(verify_api_token)):
 
 @app.post(
     "/runs/{run_id}/cancel",
+    dependencies=[Depends(verify_api_token)],
     summary="Cancel an in-flight run",
     description=(
         "Signal cancellation to a running agent. Returns 404 when the run_id"
         " is unknown, 409 when the run has already completed."
     ),
 )
-async def cancel_run(run_id: str, token: str = Depends(verify_api_token)):
+async def cancel_run(run_id: str):
     run = run_store.get(run_id)
     if run is None:
         return JSONResponse({"error": "unknown run_id"}, status_code=404)
