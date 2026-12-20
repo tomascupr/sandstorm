@@ -2,6 +2,7 @@
 
 import base64
 import json
+import shlex
 
 import pytest
 from click.testing import CliRunner
@@ -114,6 +115,26 @@ def test_saves_outputs_after_result_and_keeps_stdout_clean(workspace, generated,
         assert [json.loads(line) for line in result.stdout.splitlines()] == generated
     else:
         assert result.stdout.strip() == "Ready."
+
+
+@pytest.mark.parametrize(
+    ("starter", "path"),
+    [("research-brief", "brief.pdf"), ("api-extractor", "output/openapi.yaml")],
+)
+def test_starter_first_command_saves_the_promised_file(
+    workspace, generated, monkeypatch, starter, path
+):
+    runner = CliRunner()
+    setup = runner.invoke(cli, ["init", starter])
+    assert setup.exit_code == 0, setup.output
+    directory = workspace / starter
+    monkeypatch.chdir(directory)
+    command = setup.stdout.splitlines()[-1].strip()
+    assert command in (directory / "README.md").read_text()
+    generated[1:] = [_file(path)]
+    result = runner.invoke(cli, shlex.split(command)[1:])
+    assert result.exit_code == 0, result.stderr
+    assert (directory / "artifacts" / path).read_bytes() == b"abc"
 
 
 def test_trigger_only_accepts_output_directory_for_live_runs(workspace, generated):

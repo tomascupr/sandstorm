@@ -13,20 +13,23 @@ spec plus a structured summary.
 
 ```bash
 cd examples/docs-to-openapi
-ds "Turn the docs at https://docs.stripe.com/api/subscriptions into a draft OpenAPI spec"
+ds "Turn the docs at https://docs.stripe.com/api/subscriptions into a draft OpenAPI spec" --output-dir artifacts
 ```
+
+Review `artifacts/output/openapi.yaml` against the source documentation.
+Sandstorm preserves the sandbox directory structure and refuses to overwrite an existing file.
 
 ## More Examples
 
 ```bash
 # Internal API portal
-ds "Extract a draft OpenAPI spec from our docs portal and note any missing schemas"
+ds "Extract a draft OpenAPI spec from our docs portal and note any missing schemas" --output-dir portal
 
 # Narrow to a product area
-ds "Generate a spec draft for the billing and invoice endpoints only"
+ds "Generate a spec draft for the billing and invoice endpoints only" --output-dir billing
 
 # Upgrade existing docs
-ds "Read these REST docs, output a draft OpenAPI spec, and list ambiguous fields to review"
+ds "Read these REST docs, output a draft OpenAPI spec, and list ambiguous fields to review" --output-dir review
 ```
 
 ## Expected Outcome

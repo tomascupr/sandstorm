@@ -5,8 +5,11 @@ Starter for crawling docs and turning them into a draft API summary and spec.
 ## Run it
 
 ```bash
-ds "Turn the docs at https://docs.stripe.com/api/subscriptions into a draft OpenAPI spec"
+ds "Turn the docs at https://docs.stripe.com/api/subscriptions into a draft OpenAPI spec" --output-dir artifacts
 ```
+
+Review `artifacts/output/openapi.yaml` against the source documentation.
+Choose a new directory for the next draft to keep both copies.
 
 ## Example prompts
 

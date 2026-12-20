@@ -33,8 +33,8 @@ STARTERS: tuple[StarterDefinition, ...] = (
         title="Research Brief",
         description="Research a topic, compare options, and return a concise decision brief.",
         next_step_command=(
-            "ds \"Research Acme's competitors, crawl their sites and recent news, and "
-            'write a one-page branded briefing PDF with sources."'
+            'ds "Compare Linear, Jira and Asana for a team of 50. '
+            'Write a one-page brief.pdf with sources." --output-dir artifacts'
         ),
         aliases=("competitive-analysis",),
     ),
@@ -65,7 +65,7 @@ STARTERS: tuple[StarterDefinition, ...] = (
         description="Crawl documentation and draft an API summary plus OpenAPI starter spec.",
         next_step_command=(
             'ds "Turn the docs at https://docs.stripe.com/api/subscriptions into a draft '
-            'OpenAPI spec"'
+            'OpenAPI spec" --output-dir artifacts'
         ),
         aliases=("docs-to-openapi",),
     ),

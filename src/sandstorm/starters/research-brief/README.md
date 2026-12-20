@@ -5,8 +5,11 @@ Starter for fast research briefs, competitive scans, and vendor comparisons.
 ## Run it
 
 ```bash
-ds "Compare Linear, Jira, and Asana for a 50-person product org"
+ds "Compare Linear, Jira and Asana for a team of 50. Write a one-page brief.pdf with sources." --output-dir artifacts
 ```
+
+The CLI prints the path of each saved file. Choose a new directory for the next brief
+to keep both copies.
 
 ## Example prompts
 
