@@ -23,7 +23,7 @@ export function query({ prompt, options }) {
     const guard = options.hooks?.PreToolUse[0].hooks[0];
     const decisions = {};
     if (guard) {
-      for (const name of ["mcp__github__get_pull_request", "mcp__github__other"]) {
+      for (const name of ["mcp__github__pull_request_read", "mcp__github__other"]) {
         const response = await guard({ tool_name: name });
         decisions[name] = response.hookSpecificOutput?.permissionDecision;
       }
@@ -108,15 +108,42 @@ def test_empty_list_disables_all_tools_even_with_baked_skills(tmp_path, test_env
     assert "skills" not in options
 
 
-def test_bundled_review_starter_restricts_builtins_and_individual_mcp_tools(tmp_path):
+@pytest.mark.parametrize("with_linear", [False, True])
+def test_bundled_review_starter_restricts_builtins_and_individual_mcp_tools(
+    tmp_path, test_env_no_auth, monkeypatch, with_linear
+):
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "test-github")
+    if with_linear:
+        monkeypatch.setenv("LINEAR_API_KEY", "test-linear")
     starter = Path(sandbox.__file__).parent / "starters" / "code-review" / "sandstorm.json"
-    config = json.loads(starter.read_text())
+    config, _ = _build_agent_config(
+        QueryRequest(prompt="success"), json.loads(starter.read_text()), {}
+    )
     config["mcp_servers"]["unselected"] = {"command": "unused"}
     probe, _, _ = _run(tmp_path, **config)
     options = probe["options"]
     assert options["permissionMode"] == "dontAsk"
     assert set(options["tools"]) == {"Read", "Grep", "Glob", "Bash"}
-    assert set(options["mcpServers"]) == {"github", "linear"}
+    servers = options["mcpServers"]
+    assert set(servers) == ({"github", "linear"} if with_linear else {"github"})
+    assert servers["github"] == {
+        "type": "http",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "headers": {
+            "Authorization": "Bearer test-github",
+            "X-MCP-Tools": (
+                "pull_request_read,pull_request_review_write,add_comment_to_pending_review"
+            ),
+        },
+    }
+    tools = servers["github"]["headers"]["X-MCP-Tools"].split(",")
+    assert {f"mcp__github__{name}" for name in tools} <= set(options["allowedTools"])
+    if with_linear:
+        assert servers["linear"] == {
+            "type": "http",
+            "url": "https://mcp.linear.app/mcp/readonly",
+            "headers": {"Authorization": "Bearer test-linear"},
+        }
     assert probe["decisions"] == {"mcp__github__other": "deny"}
 
 

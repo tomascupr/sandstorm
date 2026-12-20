@@ -43,6 +43,24 @@ def test_guided_setup_uses_only_new_credentials(parent):
     }
 
 
+@pytest.mark.parametrize("supplied", [False, True])
+def test_review_starter_explains_required_settings_without_copying_keys(parent, supplied):
+    key = "GITHUB_PERSONAL_ACCESS_TOKEN"
+    if supplied:
+        os.environ[key] = "test-github"
+    result = CliRunner().invoke(cli, ["init", "pr-review"])
+    assert result.exit_code == 0, result.output
+    directory = parent / "code-review"
+    assert (key in result.output) == (not supplied)
+    assert "LINEAR_API_KEY" not in result.output
+    assert "test-github" not in result.output and not (directory / ".env").exists()
+    assert dotenv_values(directory / ".env.example") == {
+        "ANTHROPIC_API_KEY": "",
+        "E2B_API_KEY": "",
+        key: "",
+    }
+
+
 def test_init_reports_only_missing_destination_settings_without_altering_them(parent):
     destination = parent / "team"
     destination.mkdir()

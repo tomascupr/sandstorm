@@ -342,6 +342,11 @@ def init(starter_name: str | None, directory: Path | None, show_list: bool, forc
     else:
         env_written = False
         _, missing = _resolve_init_env_values()
+    if starter.required_env_vars:
+        available = {**read_env_values(env_file), **os.environ}
+        missing.extend(
+            key for key in starter.required_env_vars if not available.get(key, "").strip()
+        )
     _print_init_next_steps(destination, starter, env_written, missing)
 
 

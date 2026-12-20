@@ -17,6 +17,7 @@ class StarterDefinition:
     description: str
     next_step_command: str
     aliases: tuple[str, ...] = ()
+    required_env_vars: tuple[str, ...] = ()
 
 
 STARTERS: tuple[StarterDefinition, ...] = (
@@ -81,14 +82,10 @@ STARTERS: tuple[StarterDefinition, ...] = (
     StarterDefinition(
         slug="code-review",
         title="Code Review",
-        description=(
-            "Review GitHub pull requests — pulls the diff, checks tests, posts inline"
-            " comments with GitHub MCP."
-        ),
-        next_step_command=(
-            'ds "Review PR 123 in owner/repo — focus on security and API breakage"'
-        ),
+        description="Review a GitHub diff and its checks. Post inline comments on request.",
+        next_step_command='ds "Draft a review of PR 123 in owner/repo. Keep it here."',
         aliases=("pr-review",),
+        required_env_vars=("GITHUB_PERSONAL_ACCESS_TOKEN",),
     ),
 )
 
@@ -119,6 +116,9 @@ def scaffold_files(
     files: dict[str, str] = {
         ".env.example": _read_text_resource("sandstorm.starters", "_shared/env.example"),
     }
+    if starter.required_env_vars:
+        files[".env.example"] += f"\n# Required by {starter.title}\n"
+        files[".env.example"] += "".join(f"{key}=\n" for key in starter.required_env_vars)
     starter_root = pkg_files("sandstorm.starters").joinpath(starter.slug)
     for relative_path, content in _iter_text_files(starter_root, Path()):
         output_path = _map_resource_path(relative_path)

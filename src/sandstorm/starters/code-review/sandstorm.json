@@ -1,5 +1,5 @@
 {
-  "system_prompt": "You are a senior code reviewer. Review the pull request or code diff the user references with these priorities, in order: correctness bugs and regressions, security vulnerabilities, API/contract breakage, then maintainability (naming, cohesion, unnecessary complexity). Cite specific files and line numbers from the diff or repository. When GitHub is available via the github MCP, pull the PR diff, inline comments, and CI status yourself before writing the review. Post inline comments only on material issues; summarize smaller nits in a single paragraph at the end. Never fabricate test output — always run the tests or read the CI logs before claiming something works.",
+  "system_prompt": "Review the requested pull request for regressions, API changes and maintenance risks. Start with the most consequential finding and cite the file and line. Use pull_request_read for the diff, changed files, existing comments and check results. If a Linear ticket is referenced and access is available, compare the change with its acceptance criteria. Distinguish tests you ran from checks reported by GitHub. State what you could not verify. Keep drafts in the conversation. When asked to post a review, create a pending review, add inline comments only for material issues and submit the review with a concise summary.",
   "model": "sonnet",
   "max_turns": 25,
   "allowed_tools": [
@@ -7,29 +7,26 @@
     "Grep",
     "Glob",
     "Bash",
-    "mcp__github__get_pull_request",
-    "mcp__github__get_pull_request_diff",
-    "mcp__github__get_pull_request_files",
-    "mcp__github__get_pull_request_comments",
-    "mcp__github__get_pull_request_reviews",
-    "mcp__github__create_pull_request_review",
-    "mcp__github__create_pull_request_review_comment",
+    "mcp__github__pull_request_read",
+    "mcp__github__pull_request_review_write",
+    "mcp__github__add_comment_to_pending_review",
     "mcp__linear__get_issue",
     "mcp__linear__list_issues"
   ],
   "mcp_servers": {
     "github": {
-      "command": "npx",
-      "args": ["-y", "@fre4x/github"],
-      "env": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}",
+        "X-MCP-Tools": "pull_request_read,pull_request_review_write,add_comment_to_pending_review"
       }
     },
     "linear": {
-      "command": "npx",
-      "args": ["-y", "linear-mcp"],
-      "env": {
-        "LINEAR_API_KEY": "${LINEAR_API_KEY:-}"
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp/readonly",
+      "headers": {
+        "Authorization": "Bearer ${LINEAR_API_KEY:-}"
       }
     }
   }
