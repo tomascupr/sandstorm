@@ -53,7 +53,7 @@ def test_reaction_and_followup_deliver_drafts_to_the_decision_thread(
     pytest.importorskip("slack_bolt")
     from slack_sdk.web.async_client import AsyncWebClient
 
-    from tests.test_slack_agent import SUCCESS, Workspace, message
+    from tests.slack_workspace import SUCCESS, Workspace, message
 
     workspace = Workspace(monkeypatch, tmp_path)
     upload = AsyncMock()

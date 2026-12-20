@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 pytest.importorskip("slack_bolt")
-from slack_bolt.context.respond.async_respond import AsyncRespond  # noqa: E402
 from slack_bolt.request.async_request import AsyncBoltRequest  # noqa: E402
 from slack_sdk.web.async_client import AsyncWebClient  # noqa: E402
 
@@ -16,40 +15,16 @@ from sandstorm import cancellation, slack, slack_brain  # noqa: E402
 from sandstorm.brain import BrainStore  # noqa: E402
 from sandstorm.slack_brain import SlackBrain  # noqa: E402
 from sandstorm.slack_search import search_intent  # noqa: E402
-from tests.test_slack_agent import SUCCESS, Workspace, message  # noqa: E402
-
-
-def member(user="U1", **changes):
-    return {
-        "id": user,
-        "team_id": "T1",
-        "is_restricted": False,
-        "is_ultra_restricted": False,
-        "is_bot": False,
-        "deleted": False,
-        **changes,
-    }
-
-
-def public(channel="C1", **changes):
-    return {
-        "id": channel,
-        "is_channel": True,
-        "is_member": True,
-        "is_private": False,
-        "is_archived": False,
-        "is_shared": False,
-        "context_team_id": "T1",
-        **changes,
-    }
-
-
-def evidence(channel="C1", ts="1720001000.000555", text="Decision: Atlas launches on Friday."):
-    return {**message(text, channel=channel, ts=ts, user="U2"), "type": "message", "team": "T1"}
-
-
-def link(channel, ts):
-    return f"https://work.slack.com/archives/{channel}/p{ts.replace('.', '')}"
+from tests.slack_workspace import (  # noqa: E402
+    SUCCESS,
+    command,
+    evidence,
+    link,
+    member,
+    message,
+    public,
+)
+from tests.slack_workspace import knowledge_workspace as knowledge_workspace
 
 
 def hit(**changes):
@@ -67,38 +42,6 @@ def hit(**changes):
 
 def ask(**changes):
     return message("What did we decide about Atlas?", ts="1720002000.000001", **changes)
-
-
-@pytest.fixture(name="w")
-def knowledge_workspace(monkeypatch, tmp_path):
-    w = Workspace(monkeypatch, tmp_path)
-    w.events = [{**SUCCESS, "result": "Here is the decision [1]."}]
-    w.responses["conversations.info"] = lambda p: {"channel": public(p["channel"])}
-    w.responses["users.info"] = lambda p: {"user": member(p["user"])}
-    w.responses["reactions.get"] = {"channel": "C1", "message": evidence()}
-    w.responses["chat.getPermalink"] = lambda p: {"permalink": link(p["channel"], p["message_ts"])}
-    w.responded = []
-
-    async def record(_respond, **kwargs):
-        w.responded.append(kwargs)
-
-    monkeypatch.setattr(AsyncRespond, "__call__", record)
-    return w
-
-
-def command(w, text, *, user="U2", channel="D1", name="/brain"):
-    payload = {
-        "team_id": "T1",
-        "channel_id": channel,
-        "user_id": user,
-        "api_app_id": "A1",
-        "command": name,
-        "text": text,
-        "response_url": "https://hooks.slack.invalid/test",
-    }
-    result = asyncio.run(w.app.async_dispatch(AsyncBoltRequest(body=payload, mode="socket_mode")))
-    assert result.status == 200 and w.responded
-    return w.responded[-1]
 
 
 def test_natural_question_gets_transient_cited_context_from_this_event(w):

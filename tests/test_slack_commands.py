@@ -9,12 +9,13 @@ from slack_bolt.request.async_request import AsyncBoltRequest  # noqa: E402
 
 from sandstorm import slack_commands  # noqa: E402
 from sandstorm.memory import MemoryStore  # noqa: E402
-from tests.test_slack_agent import message  # noqa: E402
-from tests.test_slack_knowledge import (  # noqa: E402
+from tests.slack_workspace import (  # noqa: E402
+    action,
     command,
     member,
+    message,
 )
-from tests.test_slack_knowledge import knowledge_workspace as knowledge_workspace
+from tests.slack_workspace import knowledge_workspace as knowledge_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -168,8 +169,6 @@ def test_loss_of_team_access_prevents_reuse_of_authorized_session(w, preferences
 def test_home_forget_refresh_and_failure_through_bolt(w, preferences, monkeypatch):
     from slack_sdk.models.views import View
 
-    from tests.test_slack_agent import action
-
     monkeypatch.setattr("sandstorm.app_home.memory_store", preferences)
     saved = preferences.remember("T1", "U1", "My preference")
     w.send({"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": "home"})
@@ -199,7 +198,6 @@ def test_home_forget_refresh_and_failure_through_bolt(w, preferences, monkeypatc
 
 def test_home_cancel_requires_own_run_in_the_current_workspace(w):
     from sandstorm import cancellation
-    from tests.test_slack_agent import action
 
     w.store.create(
         "running", "work", "sonnet", team_id="T1", user_id="U1", slack_workspace_id="T1"

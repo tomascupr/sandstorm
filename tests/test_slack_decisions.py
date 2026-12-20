@@ -11,14 +11,15 @@ from slack_bolt.request.async_request import AsyncBoltRequest  # noqa: E402
 
 from sandstorm import slack  # noqa: E402
 from sandstorm.brain import BrainStore  # noqa: E402
-from tests.test_slack_agent import SUCCESS, message  # noqa: E402
-from tests.test_slack_knowledge import (  # noqa: E402
+from tests.slack_workspace import (  # noqa: E402
+    SUCCESS,
     command,
     evidence,
     link,
     member,
+    message,
 )
-from tests.test_slack_knowledge import knowledge_workspace as knowledge_workspace
+from tests.slack_workspace import knowledge_workspace as knowledge_workspace
 
 SAMPLE = Path(__file__).resolve().parents[1] / "examples/company-agent/decision.json"
 

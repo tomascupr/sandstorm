@@ -10,12 +10,12 @@ from slack_bolt.request.async_request import AsyncBoltRequest  # noqa: E402
 from slack_sdk.models.views import View  # noqa: E402
 
 from sandstorm.brain import BrainStore  # noqa: E402
-from tests.test_slack_knowledge import (  # noqa: E402
+from tests.slack_workspace import (  # noqa: E402
     command,
     evidence,
     member,
 )
-from tests.test_slack_knowledge import knowledge_workspace as knowledge_workspace
+from tests.slack_workspace import knowledge_workspace as knowledge_workspace
 
 
 def dispatch(w, *, user="U2", **data):
