@@ -119,7 +119,8 @@ before opening other routes.
 - Protect `.sandstorm/` and backups with access controls and encryption at rest.
   `runs.jsonl` can contain prompts and replay inputs. `memories.jsonl` contains
   explicit memories. `brain.sqlite3` contains Slack source metadata, topic
-  labels and corrections. Apply a retention policy to backups as well.
+  labels and corrections. `routines.sqlite3` stores [scheduled Slack tasks](routines.md),
+  including prompts, owners and destinations. Apply a retention policy to backups as well.
 - Before a restart, drain active runs, stop the service and back up the
   directory as a unit. Keep the same working directory or volume on upgrade.
   `docker compose down` preserves named volumes. The `-v` option removes them.

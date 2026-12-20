@@ -22,7 +22,7 @@ from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
 from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
-from .slack_routines import routine_tools
+from .slack_routines import can_deliver, routine_tools
 from .slack_search import (
     Evidence,
     citation_block,
@@ -52,6 +52,7 @@ _FAILURES = {
     "Agent stopped without a result": "The agent stopped before returning a result.",
     "Agent execution failed": "I couldn't finish this task.",
     "Worker stopped": "Sandstorm stopped while processing this task.",
+    "delivery_failed": "I couldn't deliver the scheduled result. Check files:write for uploads.",
     "cancelled by user": "Stopped this run.",
     "source_changed": "I couldn't verify the sources again. Ask again for the latest information.",
 }
@@ -302,11 +303,15 @@ class SlackAgent:
                         uploaded += 1
                     except Exception:
                         logger.warning("[%s] Slack upload failed", run_id)
+                        if turn.routine:
+                            outcome.error = "delivery_failed"
                         notices.append("I couldn't upload an output file. Check files:write.")
                 elif event.get("code") == "sandbox_expired":
                     notices.append("The previous sandbox expired. I started a new one.")
                 else:
                     await output.consume(event)
+            if turn.routine and not (outcome.terminal_error or output.has_text or uploaded):
+                outcome.error = "delivery_failed"
             if pending and not outcome.terminal_error and not cancelled.is_set():
                 if await self._verified(client, turn, sources, cancelled):
                     await output.consume(pending)
@@ -381,6 +386,10 @@ class SlackAgent:
         session = {"channel_id": channel, "thread_ts": thread_ts}
         lock = self.locks.setdefault(key, asyncio.Lock())
         async with lock:
+            if turn.routine and not await can_deliver(
+                client, workspace, user_id, "" if channel.startswith("D") else channel
+            ):
+                return False
             run_id = uuid.uuid4().hex[:12]
             active = ActiveRun(run_id, trigger_ts or event["ts"], requested_by=user_id)
             self.active[key] = active

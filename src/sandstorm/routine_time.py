@@ -29,6 +29,16 @@ _ONCE = re.compile(
 )
 _DURATION = r"([0-9]{1,5})\s*(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)\b"
 _DELAY = re.compile("in " + _DURATION, re.I)
+# An unsupported schedule must not become an instruction to act immediately.
+_INTENT = re.compile(
+    r"(?:(?:can|could) you )?(?:please )?"
+    r"(?:(?:schedule|remind me|follow up) (?:(?:on|for) )?(?:in (?=\d|an? |one |two )|"
+    r"at|tomorrow|today|tonight|next|this (?:morning|evening|afternoon|week)|"
+    r"every|daily|weekly|monthly|weekdays|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|(?:every (?:day|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    r"today|tomorrow|daily|weekdays) at)\b",
+    re.I,
+)
 _SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
 _HELP = (
     "Start with a time. Try ‘every weekday at 9am research suppliers’ "
@@ -48,7 +58,7 @@ def routine_request(text: str) -> str | None:
     """Leave ordinary requests such as ‘remind me what we decided’ alone."""
     text = text.strip()
     _, match = _schedule(text)
-    return text if match else None
+    return text if match or _INTENT.match(text) else None
 
 
 def _zone(tz: str) -> ZoneInfo:

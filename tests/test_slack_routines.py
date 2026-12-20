@@ -12,7 +12,7 @@ pytest.importorskip("slack_bolt")
 from sandstorm import slack_routes  # noqa: E402
 from sandstorm.routines import Routine  # noqa: E402
 from sandstorm.slack_routines import running_routines  # noqa: E402
-from tests.slack_workspace import action, member, message, public  # noqa: E402
+from tests.slack_workspace import SUCCESS, action, member, message, public  # noqa: E402
 from tests.slack_workspace import knowledge_workspace as knowledge_workspace
 
 
@@ -27,6 +27,48 @@ def worker(w):
 
 
 DUE = Routine("r", "T1", "U1", "", "", "Review prices", "UTC", 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Schedule every Monday at noon order coffee",
+        "Remind me tomorrow to review budget",
+        "Follow up next week about outstanding invoices",
+        "Every Monday at noon order supplies",
+    ],
+)
+def test_unsupported_time_never_starts_an_immediate_run(w, text):
+    w.send(message(text))
+    assert not w.runs and "Start with a time" in w.api("chat.postMessage")[0]["text"]
+
+
+def test_uninstall_expires_outstanding_previews(w, worker):
+    w.send(message("Remind me in 5 minutes to check prices"))
+    button = w.api("chat.postMessage")[0]["blocks"][-1]["elements"][0]
+    w.send({"type": "app_uninstalled"}, event_id="Ev2")
+    asyncio.run(action(w, button, channel="D1"))
+    assert not worker.store.list("T1", "U1")
+
+
+def test_recheck_membership_when_queued_work_begins(w, worker):
+    worker.store.add(replace(DUE, channel="C1"))
+    membership = iter([["U1"], []])
+    w.responses["conversations.members"] = lambda _: {"members": next(membership)}
+    asyncio.run(poll(worker))
+    assert not w.runs and worker.store.get("T1", "U1", "r").state == "paused"
+
+
+@pytest.mark.parametrize("files", [[], [{"type": "file", "name": "table.csv", "data": "YQ=="}]])
+def test_empty_or_failed_delivery_pauses_scheduled_task(w, worker, monkeypatch, files):
+    async def fail(**_):
+        raise RuntimeError("no upload")
+
+    monkeypatch.setattr(worker.client, "files_upload_v2", fail)
+    worker.store.add(DUE)
+    w.events = [*files, SUCCESS]
+    asyncio.run(poll(worker))
+    assert worker.store.get("T1", "U1", "r").last_status == "failed"
 
 
 async def poll(worker):
@@ -73,7 +115,7 @@ def test_scheduled_agent_uses_destination_defaults_and_fresh_session(w, worker, 
     r = replace(DUE, channel="C1", thread_ts="99.001", repeat="Every day at 09:00")
     assert worker.store.add(r)
     asyncio.run(poll(worker))
-    assert len(w.api("conversations.members")) == 2
+    assert len(w.api("conversations.members")) == 4
     assert w.api("chat.postMessage")[0]["thread_ts"] == r.thread_ts
     request, run_id, controls = w.runs[0]
     assert request.allowed_tools == ["WebFetch"]

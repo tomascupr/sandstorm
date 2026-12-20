@@ -105,9 +105,10 @@ person can select **Approve once** or **Decline**. The call is declined on cance
 delivery failure, timeout after 90 seconds, or when the input appears sensitive or
 exceeds the 2,400-character preview. A repeated click cannot authorize a second call.
 
-These checks apply to Slack-initiated SDK tool calls, including reaction workflows.
-They do not gate text replies, delivery of generated files, HTTP queries, schedules
-or webhooks. Approval of a shell command covers everything the command can do.
+These checks apply to Slack tool calls, including reaction workflows and
+[scheduled Slack tasks](routines.md). Text replies, file delivery, HTTP queries,
+project cron jobs and webhooks run without this check.
+Approval of a shell command covers everything the command can do.
 Prefer narrowly scoped tools and credentials. A requester's click is not an
 independent manager sign-off. See the [approval example](../examples/company-agent/README.md#try-a-one-time-approval).
 

@@ -124,6 +124,12 @@ class RoutineUI:
         self.store = store
         self._pending: dict[str, _Preview] = {}
 
+    def purge(self, team: str, channel: str) -> None:
+        for key, preview in list(self._pending.items()):
+            r = preview.routine
+            if team == r.team and (not channel or channel == r.channel):
+                self._pending.pop(key).timer.cancel()
+
     def _preview(self, r: Routine, now: int) -> dict:
         # A timer also forgets the prompt when no further requests arrive.
         if len(self._pending) >= 256:

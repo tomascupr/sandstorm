@@ -149,6 +149,7 @@ def create_slack_app(
             channel = ""
         elif not channel or not isinstance(channel, str):
             return
+        routines.purge(team, channel)
         try:
             worker.purge(team, channel)
         finally:
