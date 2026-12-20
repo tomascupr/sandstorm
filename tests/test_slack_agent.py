@@ -142,7 +142,8 @@ def test_top_level_dm_native_session_and_deduplication(workspace):
     w.send(message())
     w.send(message())
     assert len(w.runs) == 1
-    request, run_id, _ = w.runs[0]
+    request, run_id, opts = w.runs[0]
+    assert opts["keep_alive"] and opts["sandbox_id"] is None
     assert request.include_partial_messages
     assert request.user_id == "U1" and request.team_id == "T1"
     assert not cancellation.is_registered(run_id)
@@ -227,6 +228,38 @@ def test_channel_preserves_teammates_and_current_prompt_once(workspace):
     assert payload["recipient_team_id"] == "T1"
     assert payload["recipient_user_id"] == "U1"
     assert payload["thread_ts"] == "90.001"
+
+
+def test_complete_sdk_messages_report_real_usage_and_task_state(workspace):
+    w = workspace
+    tool = {"type": "tool_use", "id": "T1", "name": "Bash"}
+    w.events = [
+        {"type": "system", "subtype": "init", "model": "actual-model"},
+        assistant("First response"),
+        {"type": "assistant", "message": {"content": [tool]}},
+        assistant("Second response"),
+        {**SUCCESS, "subtype": "end_turn"},
+    ]
+    w.send(message())
+    chunks = w.chunks()
+    assert [c["text"] for c in chunks if c["type"] == "markdown_text"] == [
+        "First response",
+        "\n\nSecond response",
+    ]
+    assert {
+        "type": "task_update",
+        "id": "T1",
+        "title": "Run a command",
+        "status": "in_progress",
+    } in chunks
+    assert "actual-model" in str(w.api("chat.stopStream"))
+    run = RunStore(w.store._path).get(w.runs[0][1])
+    assert (run.status, run.model, run.num_turns, run.cost_usd) == (
+        "completed",
+        "actual-model",
+        2,
+        0.02,
+    )
 
 
 def test_streaming_text_tasks_and_private_events(workspace):
