@@ -23,7 +23,13 @@ from . import _LOG_DATEFMT, _LOG_FORMAT, __version__, cancellation, telemetry
 from .auth import load_api_keys, verify_api_token
 from .config import load_project_dotenv as load_dotenv
 from .config import load_sandstorm_config
-from .e2b_api import LifecycleEvent, verify_webhook_signature, webhook_request
+from .e2b_api import (
+    E2BApiError,
+    LifecycleEvent,
+    register_webhook,
+    verify_webhook_signature,
+    webhook_request,
+)
 from .e2b_api import api_url as e2b_api_url
 from .memory import memory_store
 from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES, QueryRequest
@@ -66,37 +72,18 @@ def _auto_register_webhook() -> str | None:
     if not webhook_url or not api_key:
         return None
 
-    # Auto-append /webhooks/e2b if not already present
-    if not webhook_url.rstrip("/").endswith("/webhooks/e2b"):
-        webhook_url = webhook_url.rstrip("/") + "/webhooks/e2b"
-
-    # Resolve or generate webhook secret
-    secret = os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
-    if not secret:
-        secret = secrets.token_hex(32)
-        _WEBHOOK_SECRET = secret
+    _WEBHOOK_SECRET = os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
+    if not _WEBHOOK_SECRET:
+        _WEBHOOK_SECRET = secrets.token_hex(32)
         logger.info("Auto-generated webhook secret (set SANDSTORM_WEBHOOK_SECRET to persist)")
 
-    payload: dict = {
-        "name": "sandstorm-auto",
-        "url": webhook_url,
-        "enabled": True,
-        "signatureSecret": secret,
-        "events": [
-            "sandbox.lifecycle.created",
-            "sandbox.lifecycle.updated",
-            "sandbox.lifecycle.killed",
-        ],
-    }
-
     try:
-        result = webhook_request("POST", "", api_key, payload)
-        webhook_id = result.get("id") if isinstance(result, dict) else None
-        logger.info("Auto-registered E2B webhook: id=%s url=%s", webhook_id, webhook_url)
-        return webhook_id
-    except Exception:
-        logger.warning("Failed to auto-register E2B webhook", exc_info=True)
+        webhook_id = register_webhook(api_key, webhook_url, _WEBHOOK_SECRET, name="sandstorm-auto")
+    except E2BApiError as exc:
+        logger.warning("Could not register the E2B webhook: %s", exc)
         return None
+    logger.info("Auto-registered E2B webhook: id=%s", webhook_id)
+    return webhook_id
 
 
 _TRIGGER_TASKS: set[asyncio.Task] = set()

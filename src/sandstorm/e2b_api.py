@@ -6,6 +6,8 @@ import hmac
 import json
 import urllib.error
 import urllib.request
+from http.client import HTTPException
+from urllib.parse import urlsplit
 
 from e2b import ConnectionConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, Field
@@ -72,7 +74,44 @@ def webhook_request(
             raw = resp.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode(errors="replace")
-        raise E2BApiError(f"E2B API returned {exc.code}: {detail}", exc.code) from exc
-    except urllib.error.URLError as exc:
-        raise E2BApiError(f"Failed to reach E2B API: {exc.reason}") from exc
+        # Error bodies can echo registration URLs and secrets.
+        exc.close()
+        hint = {
+            401: "Check E2B_API_KEY.",
+            409: "Inspect existing registrations with ds webhook list.",
+            429: "Try again later.",
+        }.get(exc.code, "Check your webhook settings.")
+        raise E2BApiError(f"E2B API returned HTTP {exc.code}. {hint}", exc.code) from exc
+    except (OSError, HTTPException) as exc:
+        raise E2BApiError("Could not reach the E2B API. Check the connection.") from exc
+    except ValueError as exc:
+        raise E2BApiError("Expected a JSON response from the E2B API.") from exc
+
+
+def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> str:
+    """Register one lifecycle receiver from a base URL or the full callback path."""
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.fragment:
+            raise ValueError
+    except ValueError as exc:
+        raise E2BApiError("URL must use http:// or https:// with a host and no fragment.") from exc
+    path = parts.path.rstrip("/")
+    if not path.endswith("/webhooks/e2b"):
+        path += "/webhooks/e2b"
+    payload = {
+        "name": name,
+        "url": parts._replace(path=path).geturl(),
+        "enabled": True,
+        "signatureSecret": secret,
+        "events": [
+            "sandbox.lifecycle.created",
+            "sandbox.lifecycle.updated",
+            "sandbox.lifecycle.killed",
+        ],
+    }
+    result = webhook_request("POST", "", api_key, payload)
+    webhook_id = result.get("id") if isinstance(result, dict) else None
+    if not isinstance(webhook_id, str) or not webhook_id:
+        raise E2BApiError("E2B returned no webhook ID. Check ds webhook list before retrying.")
+    return webhook_id

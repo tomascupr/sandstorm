@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import json
 import logging
+import urllib.error
+from io import BytesIO
 from unittest.mock import patch
 
 import pytest
@@ -103,6 +105,56 @@ class TestWebhookEndpoint:
 
 
 class TestAutoRegisterWebhook:
+    def test_manual_and_automatic_registration_match_and_keep_settings_private(
+        self, monkeypatch, caplog
+    ):
+        base = "https://service.example.org/team"
+        url = f"{base}/webhooks/e2b"
+        query = "?team=private-value"
+        monkeypatch.setattr(main_mod, "_WEBHOOK_SECRET", "")
+        monkeypatch.setenv("SANDSTORM_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("E2B_API_KEY", "test-sandbox")
+        monkeypatch.setattr(
+            main_mod, "load_sandstorm_config", lambda: {"webhook_url": url + "/" + query}
+        )
+        with patch("urllib.request.urlopen") as post:
+            response = {"id": "test-id", "signatureSecret": "test-secret", "url": url + query}
+            post.return_value.__enter__.return_value.read.return_value = json.dumps(
+                response
+            ).encode()
+            result = CliRunner().invoke(cli, ["webhook", "register", base + query, "--no-save"])
+            assert result.exit_code == 0 and "test-id" in result.output
+            with caplog.at_level(logging.INFO, logger="sandstorm.main"):
+                assert main_mod._auto_register_webhook() == "test-id"
+        manual, automatic = (json.loads(call.args[0].data) for call in post.call_args_list)
+        assert manual == {**automatic, "name": "sandstorm"}
+        assert automatic["url"] == url + query and automatic["name"] == "sandstorm-auto"
+        assert manual["signatureSecret"] == main_mod._WEBHOOK_SECRET == "test-secret"
+        for value in ("test-sandbox", "test-secret", "private-value"):
+            assert value not in result.output + caplog.text
+
+    @pytest.mark.parametrize("failure", ["invalid", "empty", "no-id", "timeout", "conflict"])
+    def test_failed_registration_is_actionable_and_does_not_save_a_secret(
+        self, failure, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("E2B_API_KEY", "test-sandbox")
+        with patch("urllib.request.urlopen") as post:
+            if failure == "timeout":
+                post.side_effect = TimeoutError("private-value")
+            elif failure == "conflict":
+                post.side_effect = urllib.error.HTTPError(
+                    "https://example.org", 409, "conflict", {}, BytesIO(b"private-value")
+                )
+            else:
+                body = {"invalid": b"private-value", "empty": b"", "no-id": b'{"ok":true}'}
+                post.return_value.__enter__.return_value.read.return_value = body[failure]
+            result = CliRunner().invoke(cli, ["webhook", "register", "https://example.org"])
+        assert result.exit_code == 1 and "Error:" in result.stderr
+        assert "test-sandbox" not in result.output and "private-value" not in result.output
+        if failure == "conflict":
+            assert "409" in result.stderr and "ds webhook list" in result.stderr
+        assert not (tmp_path / ".env").exists()
+
     def test_auto_register_skipped_without_config(self, monkeypatch):
         monkeypatch.setattr(main_mod, "load_sandstorm_config", lambda: None)
         result = main_mod._auto_register_webhook()

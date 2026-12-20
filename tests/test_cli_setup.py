@@ -105,7 +105,7 @@ def test_webhook_secret_is_shown_only_for_unsaved_generated_values(
     monkeypatch.setenv("E2B_API_KEY", "test-sandbox")
     monkeypatch.setattr("sandstorm.cli_webhook.secrets.token_hex", lambda size: secret)
     monkeypatch.setattr(
-        "sandstorm.cli_webhook.webhook_request",
+        "sandstorm.e2b_api.webhook_request",
         lambda method, path, key, payload: {"id": "test", **payload},
     )
     env = tmp_path / ".env"

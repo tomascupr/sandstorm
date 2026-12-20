@@ -11,27 +11,23 @@ import click
 
 from .cli_project import upsert_env_file
 from .config import load_project_dotenv as load_dotenv
-from .e2b_api import E2BApiError, webhook_request, webhook_signature
+from .e2b_api import E2BApiError, register_webhook, webhook_request, webhook_signature
 
 
 def _get_e2b_api_key(explicit: str | None) -> str:
     """Resolve E2B API key from flag, env, or .env file."""
     key = explicit or os.environ.get("E2B_API_KEY", "")
     if not key:
-        click.echo("Error: E2B API key required (--e2b-api-key or E2B_API_KEY)", err=True)
-        raise SystemExit(1)
+        raise click.ClickException("E2B API key required (--e2b-api-key or E2B_API_KEY)")
     return key
 
 
-def _cli_webhook_request(
-    method: str, path: str, api_key: str, data: dict | None = None
-) -> dict | list | None:
+def _cli_webhook_request(method: str, path: str, api_key: str) -> dict | list | None:
     """CLI wrapper around webhook_request that exits on error."""
     try:
-        return webhook_request(method, path, api_key, data)
+        return webhook_request(method, path, api_key)
     except E2BApiError as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
+        raise click.ClickException(str(exc)) from exc
 
 
 def _require_http_url(url: str) -> None:
@@ -62,33 +58,16 @@ def webhook_register(url: str, secret: str | None, e2b_api_key: str | None, no_s
     """
     load_dotenv()
     api_key = _get_e2b_api_key(e2b_api_key)
-    _require_http_url(url)
-
-    if not url.rstrip("/").endswith("/webhooks/e2b"):
-        url = url.rstrip("/") + "/webhooks/e2b"
-        click.echo(f"Using webhook URL: {url}", err=True)
-
     secret = secret or os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
     generated = not secret
     if not secret:
         secret = secrets.token_hex(32)
 
-    payload: dict = {
-        "name": "sandstorm",
-        "url": url,
-        "enabled": True,
-        "signatureSecret": secret,
-        "events": [
-            "sandbox.lifecycle.created",
-            "sandbox.lifecycle.updated",
-            "sandbox.lifecycle.killed",
-        ],
-    }
-
-    result = _cli_webhook_request("POST", "", api_key, payload)
-    # Some responses include the submitted signature secret.
-    details = json.dumps(result, indent=2).replace(json.dumps(secret), '"[redacted]"')
-    click.echo(f"Webhook registered: {details}")
+    try:
+        webhook_id = register_webhook(api_key, url, secret, name="sandstorm")
+    except E2BApiError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Webhook registered: {webhook_id}")
 
     if not no_save:
         upsert_env_file(Path.cwd() / ".env", "SANDSTORM_WEBHOOK_SECRET", secret)
