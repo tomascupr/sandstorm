@@ -33,7 +33,7 @@ resume a paused sandbox when the thread and requester still match.
 ## Docker Compose
 
 [Docker Compose](../docker-compose.yml) reads the repository root `.env`.
-Create it from `.env.example` if needed, replace the placeholders and restrict
+Create it from `.env.example` if needed, fill in your keys and restrict
 read access. The [image](../Dockerfile) includes Slack, telemetry and AG-UI
 support. The build excludes local deployment settings, credentials and run data.
 

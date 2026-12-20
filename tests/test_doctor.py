@@ -40,6 +40,21 @@ def _clear_provider_env(monkeypatch):
 
 
 class TestRunChecks:
+    def test_unedited_environment_template_stays_offline(self, tmp_path, monkeypatch):
+        template = Path(__file__).resolve().parents[1] / ".env.example"
+        (tmp_path / ".env").write_bytes(template.read_bytes())
+        monkeypatch.chdir(tmp_path)
+        _clear_provider_env(monkeypatch)
+        with (
+            patch("sandstorm.doctor._probe_anthropic") as model,
+            patch("sandstorm.doctor._probe_e2b") as sandbox,
+        ):
+            result = CliRunner().invoke(cli, ["doctor"])
+        model.assert_not_called()
+        sandbox.assert_not_called()
+        assert result.exit_code == 1
+        assert "ANTHROPIC_API_KEY" in result.stdout and "E2B_API_KEY" in result.stdout
+
     def test_flags_missing_provider_credentials(self, monkeypatch):
         _clear_provider_env(monkeypatch)
         results = asyncio.run(run_checks())
