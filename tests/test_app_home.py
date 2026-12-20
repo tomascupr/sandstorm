@@ -82,7 +82,7 @@ class TestBuildHomeView:
 
         from sandstorm.app_home import build_home_view
 
-        view = build_home_view(team_id="T1", user_id="U1")
+        view = build_home_view(team_id="T1", user_id="U1", member={"is_admin": True})
         joined = "\n".join(
             b.get("text", {}).get("text", "")
             for b in view["blocks"]
@@ -106,7 +106,7 @@ class TestBuildHomeView:
 
         from sandstorm.app_home import build_home_view
 
-        view = build_home_view(team_id="T1", user_id="U1")
+        view = build_home_view(team_id="T1", user_id="U1", member={"is_admin": True})
         joined = "\n".join(
             b.get("text", {}).get("text", "")
             for b in view["blocks"]
@@ -143,3 +143,48 @@ class TestPublishHomeView:
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_home_limits_long_values_and_uses_plain_text(_isolate_stores, monkeypatch):
+    from sandstorm.app_home import build_home_view
+
+    _, store = _isolate_stores
+    for i in range(110):
+        store.remember("T1", "U1", f"Personal {i} <!channel> " + "x" * 3000)
+    config = {"channels": {f"C{i}": {"starter": "s" * 100} for i in range(200)}}
+    monkeypatch.setattr("sandstorm.app_home.load_sandstorm_config", lambda: config)
+    view = build_home_view(team_id="T1", user_id="U1", member={"is_admin": True})
+    assert "Personal 109" in str(view) and "Personal 0 " not in str(view)
+    blocks = view["blocks"]
+    assert len(blocks) < 100
+    assert all(len(b["text"]["text"]) <= 3000 for b in blocks)
+    assert all(b["text"]["type"] == "plain_text" for b in blocks)
+    assert len([b for b in blocks if b.get("accessory", {}).get("confirm")]) == 12
+
+
+def test_home_filters_workspace_and_adapts_to_features(_isolate_stores, monkeypatch):
+    from sandstorm.app_home import build_home_view
+
+    runs, store = _isolate_stores
+    runs.create(
+        "old", "Another workspace", None, team_id="E1", user_id="U1", slack_workspace_id="T2"
+    )
+    store.remember("E1", "U2", "internal preference", scope="team")
+    config = {"channels": {"C1": {"starter": "confidential"}}}
+    monkeypatch.setattr("sandstorm.app_home.load_sandstorm_config", lambda: config)
+    monkeypatch.setenv("SANDSTORM_SLACK_BRAIN", "1")
+    monkeypatch.setenv("SANDSTORM_SLACK_SEARCH", "1")
+    monkeypatch.setenv("SANDSTORM_SLACK_APPROVAL_TOOLS", "Bash")
+    kwargs = {"team_id": "E1", "user_id": "U1", "workspace": "T1"}
+    guest = str(build_home_view(**kwargs))
+    assert "Another workspace" not in guest and "internal preference" not in guest
+    assert "confidential" not in guest and "/brain" not in guest
+    member = str(build_home_view(**kwargs, member={"id": "U1"}))
+    assert "internal preference" in member and "confidential" not in member
+    assert "Search Slack" in member and "/brain" in member and "approval" in member
+    monkeypatch.setenv("SANDSTORM_SLACK_BRAIN", "0")
+    monkeypatch.setenv("SANDSTORM_SLACK_SEARCH", "0")
+    monkeypatch.delenv("SANDSTORM_SLACK_APPROVAL_TOOLS")
+    admin = str(build_home_view(**kwargs, member={"is_owner": True}))
+    assert "confidential" in admin
+    assert "Search Slack" not in admin and "/brain" not in admin and "approval" not in admin

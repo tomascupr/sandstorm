@@ -164,3 +164,55 @@ def test_loss_of_team_access_prevents_reuse_of_authorized_session(w, preferences
     request, _, options = w.runs[-1]
     assert not request.resume and options["sandbox_id"] is None
     assert request._memories == ()
+
+
+def test_home_forget_refresh_and_failure_through_bolt(w, preferences, monkeypatch):
+    from slack_sdk.models.views import View
+
+    from tests.test_slack_agent import action
+
+    monkeypatch.setattr("sandstorm.app_home.memory_store", preferences)
+    saved = preferences.remember("T1", "U1", "My preference")
+    w.send({"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": "home"})
+    view = w.api("views.publish")[-1]["view"]
+    View(**view).validate_json()
+    buttons = {
+        b["accessory"]["action_id"]: b["accessory"] for b in view["blocks"] if "accessory" in b
+    }
+    forget = buttons["sandstorm_forget_memory"]
+    assert forget["confirm"] and forget["value"] == saved.id
+    asyncio.run(action(w, forget, user="U2"))
+    assert not saved.deleted and "My preference" not in str(w.api("views.publish")[-1])
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise OSError("private path")
+
+        patch.setattr(preferences, "forget_by_id", fail)
+        asyncio.run(action(w, forget))
+        assert not saved.deleted and "couldn't remove" in str(w.api("views.publish")[-1])
+        assert "private path" not in str(w.api("views.publish")[-1])
+    asyncio.run(action(w, forget))
+    assert saved.deleted and "Forgot this preference" in str(w.api("views.publish")[-1])
+    asyncio.run(action(w, buttons["sandstorm_refresh_home"]))
+    assert "My preference" not in str(w.api("views.publish")[-1])
+
+
+def test_home_cancel_requires_own_run_in_the_current_workspace(w):
+    from sandstorm import cancellation
+    from tests.test_slack_agent import action
+
+    w.store.create(
+        "running", "work", "sonnet", team_id="T1", user_id="U1", slack_workspace_id="T1"
+    )
+    signal = cancellation.register_run("running")
+    try:
+        button = {"action_id": "sandstorm_cancel_run", "value": "running"}
+        asyncio.run(action(w, button, user="U2"))
+        assert not signal.is_set()
+        asyncio.run(action(w, button))
+        assert signal.is_set()
+        view = w.api("views.publish")[-1]["view"]
+        assert "Stop requested" in str(view) and "sandstorm_cancel_run" not in str(view)
+    finally:
+        cancellation.unregister_run("running")

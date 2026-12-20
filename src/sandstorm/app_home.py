@@ -1,212 +1,242 @@
-"""Sandstorm's Slack App Home tab.
-
-Read-first layout with two write actions (Forget memory, Cancel run).
-Anything heavier — editing channels, triggers, models — stays in
-sandstorm.json for v0.9.1. The tab gives users visibility into their
-personal memories, any in-flight run, and what the bot is set to do
-in their channels.
-"""
+"""Personal Slack Home. Show work, explain the audience and make controls discoverable."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
-from .cancellation import is_registered
+from . import cancellation
 from .config import load_sandstorm_config
 from .memory import memory_store
-from .store import run_store
+from .slack_access import full_member, is_admin, tenant_id
+from .slack_approvals import approval_tools
+from .slack_blocks import button, excerpt, plain, section
+from .slack_brain import brain_enabled
+from .slack_search import search_enabled
+from .store import Run, run_store
+
+if TYPE_CHECKING:
+    from slack_bolt.async_app import AsyncApp
 
 logger = logging.getLogger(__name__)
+_MAX_PERSONAL = 12
 
 
-def _status_block(tenant: str | None, user_id: str | None) -> dict:
-    """Top-of-home status: most-recent run metadata for the viewing user.
+def _header(text: str) -> dict:
+    return {"type": "header", "text": plain(text, 150)}
 
-    Scoped to `(tenant, user_id)` — the App Home is personal, and other
-    workspace members' prompts / models / costs must not leak through the
-    shared status header.
-    """
-    most_recent = run_store.find_most_recent(
-        lambda r: r.team_id == tenant and r.user_id == user_id
-    )
-    if most_recent is None:
-        text = "*No Sandstorm runs yet.*"
-    else:
-        cost = f"${most_recent.cost_usd:.4f}" if most_recent.cost_usd is not None else "n/a"
-        duration = (
-            f"{most_recent.duration_secs:.1f}s" if most_recent.duration_secs is not None else "n/a"
+
+def _activity(team: str, user: str, workspace: str) -> list[dict]:
+    def mine(run: Run) -> bool:
+        return (
+            run.team_id == team
+            and run.user_id == user
+            and (run.slack_workspace_id or run.team_id) == workspace
         )
-        text = (
-            f"*Most recent run*: `{most_recent.id}` ({most_recent.status})  |  "
-            f"model: `{most_recent.model or 'default'}`  |  "
-            f"cost: {cost}  |  duration: {duration}"
-        )
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
 
+    def running(run: Run) -> bool:
+        return mine(run) and run.status == "running" and cancellation.is_registered(run.id)
 
-def _channel_defaults_blocks(
-    sandstorm_config: Mapping[str, object] | None,
-) -> list[dict]:
-    """Render the per-channel default agent overlay (read-only)."""
-    channels = sandstorm_config.get("channels") if isinstance(sandstorm_config, Mapping) else None
-    if not isinstance(channels, Mapping) or not channels:
-        return []
-    lines = []
-    for channel_id, overlay in sorted(channels.items()):
-        if not isinstance(overlay, Mapping):
-            continue
-        starter = overlay.get("starter", "default")
-        model = overlay.get("model", "default")
-        lines.append(f"• <#{channel_id}> → starter `{starter}`, model `{model}`")
-    if not lines:
-        return []
-    return [
-        {"type": "header", "text": {"type": "plain_text", "text": "Channel defaults"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}},
-    ]
-
-
-def _memory_blocks(team_id: str | None, user_id: str | None) -> list[dict]:
-    """Render the user's personal memories with per-item Forget buttons."""
-    personal = memory_store.list(team_id, user_id, scope="user")
-    team_scope = memory_store.list(team_id, user_id, scope="team")
-
-    blocks: list[dict] = [
-        {"type": "header", "text": {"type": "plain_text", "text": "Memory"}},
-    ]
-
-    if personal:
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Your memories*"}})
-        for memory in personal:
-            blocks.append(
-                {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": f"• {memory.text}",
-                    },
-                    "accessory": {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "Forget"},
-                        "style": "danger",
-                        "action_id": "sandstorm_forget_memory",
-                        "value": memory.id,
-                    },
-                }
+    active = run_store.find_most_recent(running)
+    latest = run_store.find_most_recent(mine)
+    if not latest:
+        return [section("No Sandstorm runs yet. Start in Messages or mention me in a thread.")]
+    blocks = []
+    if active:
+        stopping = cancellation.is_cancelled(active.id)
+        cancel = (
+            None
+            if stopping
+            else button(
+                "Stop run",
+                "sandstorm_cancel_run",
+                active.id,
+                confirm="Stop this run? Work already done in connected tools will remain.",
             )
-    else:
-        blocks.append(
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "_No personal memories yet._ Use `/remember <fact>` in any channel.",
-                },
-            }
         )
-
-    if team_scope:
-        blocks.append(
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*Team memories* (read-only)"}}
-        )
-        lines = "\n".join(f"• {m.text}" for m in team_scope)
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": lines}})
-
+        label = "Stopping" if stopping else "Running"
+        blocks.append(section(f"{label} · {active.id}\n{active.prompt}", accessory=cancel))
+    if latest != active:
+        status = {"completed": "Completed", "error": "Failed"}.get(latest.status, "Running")
+        if latest.error and latest.error.startswith("cancelled"):
+            status = "Stopped"
+        details = [status, latest.id]
+        if latest.model:
+            details.append(latest.model)
+        if latest.duration_secs is not None:
+            details.append(f"{latest.duration_secs:.1f}s")
+        if latest.cost_usd is not None:
+            details.append(f"${latest.cost_usd:.4f}")
+        blocks.append(section(" · ".join(details) + "\n" + latest.prompt))
     return blocks
 
 
-def _active_run_blocks(tenant: str | None, user_id: str | None) -> list[dict]:
-    """Render a Cancel button for the user's current in-flight run, if any."""
-    active = run_store.find_most_recent(
-        lambda r: r.team_id == tenant and r.user_id == user_id and r.status == "running"
-    )
-    if active is None:
-        return []
-    if not is_registered(active.id):
-        return []
-    return [
-        {"type": "header", "text": {"type": "plain_text", "text": "Active run"}},
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"`{active.id}` — {active.prompt}",
-            },
-            "accessory": {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "Cancel"},
-                "style": "danger",
-                "action_id": "sandstorm_cancel_run",
-                "value": active.id,
-            },
-        },
+def _guide(member: bool) -> list[dict]:
+    tips = [
+        "Attach a report in Messages and ask which numbers changed.",
+        "Mention me in a thread to draft a plan. Everyone in the channel can see the reply.",
     ]
+    if search_enabled():
+        tips.append(
+            "Ask “Search Slack: what did we decide?” Start with “Thread only” to skip lookup."
+        )
+    if approval_tools():
+        tips.append("Some tools need your approval. Check the request in Slack before it expires.")
+    blocks = [_header("Try a task"), section("\n\n".join(tips))]
+    if brain_enabled() and member:
+        blocks.extend(
+            [
+                _header("Company brain"),
+                section(
+                    "I learn decisions, owners, processes and facts from internal public channels "
+                    "I join. Ask /brain in a DM to see sources or turn a decision into a plan. "
+                    "Source authors and admins can correct or forget entries."
+                ),
+            ]
+        )
+    return blocks
 
 
-def _triggers_blocks(sandstorm_config: Mapping[str, object] | None) -> list[dict]:
-    """Render active triggers (read-only in v0.9.1)."""
+def _preferences(team: str, user: str, member: bool) -> list[dict]:
+    visible = memory_store.list(team, user)
+    personal = [m for m in visible if m.scope == "user"]
+    blocks = [_header("Your preferences")]
+    if personal:
+        blocks.append(
+            section("Only used in your DMs. Search all your entries with /memories user.")
+        )
+        for memory in reversed(personal[-_MAX_PERSONAL:]):
+            blocks.append(
+                section(
+                    excerpt(memory.text, 500),
+                    accessory=button(
+                        "Forget",
+                        "sandstorm_forget_memory",
+                        memory.id,
+                        confirm="Remove this personal preference? This cannot be undone.",
+                    ),
+                )
+            )
+    else:
+        blocks.append(
+            section("No personal memories yet. Try /remember show amounts in euros for your DMs.")
+        )
+    if member:
+        team_memories = [m for m in visible if m.scope == "team"]
+        if team_memories:
+            blocks.append(_header("Team preferences"))
+            lines = [excerpt(m.text, 300) for m in reversed(team_memories[-5:])]
+            blocks.append(section("\n".join(lines) + "\n\nSearch with /memories team."))
+    return blocks
+
+
+def _admin_settings() -> list[dict]:
+    """Describe configured behavior without exposing webhook paths, secrets or prompts."""
     from .triggers import load_triggers
 
-    if not sandstorm_config:
-        return []
     try:
-        triggers = load_triggers(sandstorm_config)
-    except ValueError:
-        return []
-    if not triggers:
-        return []
-    lines = []
-    for t in triggers:
-        if t.type == "cron":
-            lines.append(f"• `{t.name}` (cron `{t.schedule}`)")
-        elif t.type == "webhook":
-            secret = "secret-required" if t.secret else "OPEN"
-            lines.append(f"• `{t.name}` (webhook `{t.path}` · {secret})")
-        else:
-            ch = ", ".join(t.channels) or "any channel"
-            lines.append(f"• `{t.name}` (`:{t.emoji}:` in {ch})")
-    return [
-        {"type": "header", "text": {"type": "plain_text", "text": "Triggers"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}},
-    ]
+        config = load_sandstorm_config() or {}
+        triggers = load_triggers(config)
+    except (OSError, ValueError):
+        return [section("I couldn't load the project settings. Check sandstorm.json.")]
+    blocks = []
+    channels = config.get("channels")
+    if isinstance(channels, Mapping) and channels:
+        labels = [
+            f"{channel} · {settings.get('starter', 'default')} · "
+            f"{settings.get('model', 'default')}"
+            for channel, settings in channels.items()
+            if isinstance(settings, Mapping)
+        ]
+        if labels:
+            blocks.extend([_header("Channel defaults"), section("\n".join(labels))])
+    if triggers:
+        lines = []
+        for trigger in triggers:
+            if trigger.type == "cron":
+                label = f"Schedule {trigger.schedule}"
+            elif trigger.type == "webhook":
+                label = "Webhook with secret" if trigger.secret else "Webhook without secret"
+            else:
+                label = f"Reaction :{trigger.emoji}:"
+            lines.append(f"{trigger.name} · {label}")
+        blocks.extend([_header("Project triggers"), section("\n".join(lines))])
+    return blocks
 
 
 def build_home_view(
     *,
-    team_id: str | None,
-    user_id: str | None,
+    team_id: str,
+    user_id: str,
+    workspace: str | None = None,
+    member: dict | None = None,
+    notice: str = "",
 ) -> dict:
-    """Assemble the full Home view payload for views_publish."""
-    config = load_sandstorm_config()
-    blocks: list[dict] = [
-        {
-            "type": "header",
-            "text": {"type": "plain_text", "text": "Sandstorm"},
-        },
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": "Claude Agent SDK, or any LLM, in your Slack on your infra.",
-                },
-            ],
-        },
-        _status_block(team_id, user_id),
-    ]
-    blocks.extend(_active_run_blocks(team_id, user_id))
-    blocks.extend(_channel_defaults_blocks(config))
-    blocks.extend(_memory_blocks(team_id, user_id))
-    blocks.extend(_triggers_blocks(config))
+    blocks = [_header("Sandstorm")]
+    if notice:
+        blocks.append(section(notice))
+    blocks.extend(_activity(team_id, user_id, workspace or team_id))
+    blocks.extend(_guide(bool(member)))
+    blocks.extend(_preferences(team_id, user_id, bool(member)))
+    if is_admin(member):
+        blocks.extend(_admin_settings())
+    blocks.append(
+        section(
+            "Use /cancel in the original conversation or /model to choose a model there.",
+            accessory=button("Refresh", "sandstorm_refresh_home", "refresh"),
+        )
+    )
     return {"type": "home", "blocks": blocks}
 
 
-async def publish_home_view(client, *, user_id: str, team_id: str | None) -> None:
-    """Publish the Home tab for `user_id`. Logs + swallows errors so event
-    handling doesn't crash when App Home is misconfigured."""
+async def publish_home_view(
+    client, *, user_id: str, team_id: str, workspace: str | None = None, notice: str = ""
+) -> None:
+    if not user_id or not team_id:
+        return
     try:
-        view = build_home_view(team_id=team_id, user_id=user_id)
+        member = await full_member(client, workspace, user_id) if workspace else None
+        view = build_home_view(
+            team_id=team_id, user_id=user_id, workspace=workspace, member=member, notice=notice
+        )
         await client.views_publish(user_id=user_id, view=view)
-    except Exception:
-        logger.exception("Failed to publish App Home view for %s", user_id)
+    except Exception as exc:
+        logger.warning("Could not publish Slack Home (%s)", type(exc).__name__)
+
+
+def register_home_actions(app: AsyncApp) -> None:
+    @app.action("sandstorm_refresh_home")
+    @app.action("sandstorm_forget_memory")
+    @app.action("sandstorm_cancel_run")
+    async def manage_home(ack, body, client, context):
+        await ack()
+        action = body["actions"][0]
+        value = action.get("value")
+        user = (body.get("user") or {}).get("id")
+        tenant, workspace = tenant_id(context), context.get("team_id")
+        if not tenant or not workspace or not user or not value:
+            return
+        notice = ""
+        if action["action_id"] == "sandstorm_forget_memory":
+            try:
+                removed = memory_store.forget_by_id(value, team_id=tenant, user_id=user)
+                notice = "Forgot this preference." if removed else "Preference unavailable."
+            except OSError:
+                notice = "I couldn't remove that preference. Try again or contact the app owner."
+        elif action["action_id"] == "sandstorm_cancel_run":
+            run = run_store.get(value)
+            if (
+                run
+                and run.user_id == user
+                and run.team_id == tenant
+                and (run.slack_workspace_id or run.team_id) == workspace
+                and run.status == "running"
+                and cancellation.request_cancellation(value)
+            ):
+                notice = "Stop requested. Refresh to see the final status."
+            else:
+                notice = "No active run available to stop."
+        await publish_home_view(
+            client, user_id=user, team_id=tenant, workspace=workspace, notice=notice
+        )

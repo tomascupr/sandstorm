@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from . import cancellation, telemetry
-from .memory import memory_store
+from .app_home import publish_home_view, register_home_actions
 from .models import QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
@@ -634,53 +634,20 @@ def create_slack_app(
         )
 
     register_commands(app, agent)
+    register_home_actions(app)
 
     @app.event("app_home_opened")
     async def handle_app_home_opened(event, client, context):
-        from .app_home import publish_home_view
-
         if event.get("tab") == "messages":
             entities = (event.get("context") or {}).get("entities") or []
             await suggest(client, event.get("channel"), entities=entities)
         elif event.get("tab") == "home":
-            await publish_home_view(client, user_id=event["user"], team_id=tenant_id(context))
-
-    @app.action("sandstorm_forget_memory")
-    async def handle_forget_memory_action(ack, body, client, context):
-        await ack()
-        from .app_home import publish_home_view
-
-        memory_id = body.get("actions", [{}])[0].get("value") or ""
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        user_id = (body.get("user") or {}).get("id") or ""
-        # Ownership check: only forget the clicking user's own memory. Without
-        # this, any user who can open App Home could delete another user's
-        # memory by crafting an action payload with that memory id.
-        if memory_id:
-            memory_store.forget_by_id(memory_id, team_id=tenant, user_id=user_id, scope="user")
-        await publish_home_view(client, user_id=user_id, team_id=tenant)
-
-    @app.action("sandstorm_cancel_run")
-    async def handle_cancel_run_action(ack, body, client, context):
-        await ack()
-        from .app_home import publish_home_view
-        from .cancellation import request_cancellation
-
-        run_id = body.get("actions", [{}])[0].get("value") or ""
-        tenant = context.get("enterprise_id") or context.get("team_id")
-        user_id = (body.get("user") or {}).get("id") or ""
-        # Ownership check: only cancel runs that belong to the clicking user
-        # in their own tenant.
-        if run_id:
-            run = run_store.get(run_id)
-            if (
-                run is not None
-                and run.team_id == tenant
-                and run.user_id == user_id
-                and run.status == "running"
-            ):
-                request_cancellation(run_id)
-        await publish_home_view(client, user_id=user_id, team_id=tenant)
+            await publish_home_view(
+                client,
+                user_id=event["user"],
+                team_id=tenant_id(context),
+                workspace=context.get("team_id"),
+            )
 
     @app.event("reaction_added")
     async def handle_reaction(event, client, context, body):
