@@ -442,17 +442,31 @@ def test_inconclusive_access_check_hides_knowledge_until_slack_confirms_visibili
     assert BrainStore().get("T1", fact.id) is None
 
 
+def test_stuck_membership_cursor_grants_no_access(w):
+    info = public()
+    info.pop("is_member")
+    w.responses["conversations.info"] = {"channel": info}
+    w.responses["users.conversations"] = {
+        "channels": [],
+        "response_metadata": {"next_cursor": "p2"},
+    }
+    w.send(evidence())
+    assert len(w.api("users.conversations")) == 2
+    assert not BrainStore().search("T1", "")
+
+
 def test_public_channel_without_membership_flag_requires_positive_confirmation(w):
     info = public()
     info.pop("is_member")
     w.responses["conversations.info"] = {"channel": info}
+    pages = {None: "p2", "p2": "p3", "p3": "p4"}
     w.responses["users.conversations"] = lambda p: (
         {"channels": [{"id": "C1"}]}
-        if p.get("cursor") == "page2"
-        else {"channels": [], "response_metadata": {"next_cursor": "page2"}}
+        if p.get("cursor") == "p4"
+        else {"channels": [], "response_metadata": {"next_cursor": pages[p.get("cursor")]}}
     )
     w.send(evidence())
-    assert len(w.api("users.conversations")) == 2
+    assert [p.get("cursor") for p in w.api("users.conversations")] == [*pages, "p4"]
     [fact] = BrainStore().search("T1", "Atlas")
     w.responses["users.conversations"] = RuntimeError("API offline")
     w.send(ask(), event_id="Ev2")

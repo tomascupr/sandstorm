@@ -17,15 +17,17 @@ def is_admin(user: dict | None) -> bool:
 async def _joined(client, channel: str) -> bool:
     """Some conversations.info responses omit is_member. Check the bot's own memberships."""
     cursor = None
-    for _ in range(3):
+    seen: set[str] = set()
+    while True:
         page = await client.users_conversations(
             types="public_channel", exclude_archived=True, limit=200, cursor=cursor
         )
         if any(c.get("id") == channel for c in page.get("channels") or []):
             return True
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
-        if not cursor:
+        if not cursor or cursor in seen:
             break
+        seen.add(cursor)
     # A missing or truncated listing cannot prove the bot has left.
     return False
 
@@ -92,8 +94,9 @@ async def public_membership(client, team: str, channel: str) -> bool | None:
     if "is_member" in info:
         return True if info["is_member"] is True else None
     try:
-        if await _joined(client, channel):
-            return True
+        async with asyncio.timeout(5):
+            if await _joined(client, channel):
+                return True
     except Exception:
         pass
     return None
