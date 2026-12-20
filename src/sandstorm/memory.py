@@ -25,7 +25,7 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ _LOCAL_TEAM_ID = "__local__"
 _PRIVATE_FILE_MODE = 0o600
 
 MemoryScope = Literal["user", "channel", "team"]
+MEMORY_SCOPES: tuple[MemoryScope, ...] = get_args(MemoryScope)
 _Key = tuple[str, str, str, MemoryScope, str | None]
 
 
@@ -76,7 +77,7 @@ def _parse(raw: bytes) -> Memory | None:
     fields = (memory.id, memory.team_id, memory.user_id, memory.text, memory.created_at)
     if (
         not all(isinstance(value, str) for value in fields)
-        or memory.scope not in ("user", "channel", "team")
+        or memory.scope not in MEMORY_SCOPES
         or not isinstance(memory.deleted, bool)
         or (memory.channel_id is not None and not isinstance(memory.channel_id, str))
         or (memory.scope == "channel" and not memory.channel_id)
@@ -110,7 +111,7 @@ class MemoryStore:
         channel_id: str | None = None,
     ) -> Memory:
         team, user = self._normalize_team_user(team_id, user_id)
-        if scope not in ("user", "channel", "team"):
+        if scope not in MEMORY_SCOPES:
             raise ValueError("Invalid memory scope")
         if scope == "channel" and not channel_id:
             raise ValueError("channel-scoped memory requires channel_id")

@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .cancellation import request_cancellation
-from .memory import Memory, MemoryScope, memory_store
+from .memory import MEMORY_SCOPES, Memory, MemoryScope, memory_store
 from .slack_access import full_member, tenant_id
 from .slack_blocks import button, excerpt, section
 
@@ -33,7 +33,7 @@ _WRITE_ERROR = "I couldn't save that change. Please retry or contact the app own
 
 def _parse_scope(text: str) -> tuple[str, MemoryScope | None]:
     """Accept an optional scope on either side of the search text."""
-    for scope in _SCOPE.values():
+    for scope in MEMORY_SCOPES:
         if text == scope:
             return "", scope
         if text.startswith(scope + " "):
@@ -128,9 +128,7 @@ def register_commands(app: AsyncApp, agent: SlackAgent) -> None:
         tenant = tenant_id(context)
         user = (body.get("user") or {}).get("id")
         channel = (body.get("channel") or {}).get("id")
-        if not (
-            tenant and user and channel and memory_id and scope in ("user", "channel", "team")
-        ):
+        if not (tenant and user and channel and memory_id and scope in MEMORY_SCOPES):
             return
         try:
             removed = memory_store.forget_by_id(

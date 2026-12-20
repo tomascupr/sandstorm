@@ -275,6 +275,17 @@ class TestThreeLevelScope:
         with pytest.raises(ValueError, match="channel_id"):
             store.remember("T1", "U1", "x", scope="channel")
 
+    def test_unknown_scope_is_rejected_for_writes_and_ignored_on_reload(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        store = MemoryStore(path=path)
+        with pytest.raises(ValueError, match="Invalid memory scope"):
+            store.remember("T1", "U1", "x", scope="other")
+        assert not path.exists()
+        store.remember("T1", "U1", "user note")
+        row = json.loads(path.read_text())
+        path.write_text(json.dumps({**row, "scope": "other"}) + "\n")
+        assert MemoryStore(path=path).list("T1", "U1") == []
+
     def test_combined_prefix_orders_team_channel_user(self, tmp_path):
         store = MemoryStore(path=tmp_path / "m.jsonl")
         store.remember("T1", "UA", "user fact", scope="user")
