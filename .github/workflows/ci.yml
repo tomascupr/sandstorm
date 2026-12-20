@@ -112,6 +112,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Validate standalone and combined Compose overlays
+        env:
+          SANDSTORM_API_KEY: sample-ci-placeholder-longer-than-thirty-two
+          OTEL_EXPORTER_OTLP_TRACES_HEADERS: sample
+        run: |
+          touch .env
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f deploy/docker-compose.project.yml config --quiet
+          docker compose -f docker-compose.yml -f deploy/docker-compose.langfuse.yml config --quiet
+          docker compose -f docker-compose.yml -f deploy/docker-compose.project.yml \
+            -f deploy/docker-compose.langfuse.yml config --quiet
       - run: docker build --tag sandstorm:ci .
       - name: Check health, non-root storage and Slack setup offline
         run: |
