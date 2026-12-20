@@ -1,14 +1,4 @@
-"""Trigger primitives: cron + inbound webhooks for agent runs.
-
-Positioning: Managed Agents has webhook callbacks on session.status_idled
-but no scheduler; Claude Code Routines has a 1-hour minimum cron. This
-module ships sub-hourly cron and generic webhook triggers so Sandstorm
-fills the scheduler gap and composes with MA's session model.
-
-No durable queue in v0.9.1: cron runs missed while the server is down
-are not replayed, and webhook triggers are fire-and-forget. Durability
-lands in v0.10 once the shape is validated in the wild.
-"""
+"""Cron schedules, inbound webhooks and Slack reactions for agent runs."""
 
 from __future__ import annotations
 
@@ -16,9 +6,10 @@ import asyncio
 import hmac
 import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -31,6 +22,12 @@ _SLUG_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 # Sandstorm routes. Explicit segments-only grammar.
 _PATH_PATTERN = re.compile(r"^/[A-Za-z0-9_\-]+(?:/[A-Za-z0-9_\-]+)*$")
 _RESERVED_PATH_PREFIXES = ("/query", "/runs", "/health", "/slack", "/webhooks", "/ag-ui")
+_SECRET_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_CREDENTIAL_HEADER = re.compile(
+    r"(?:^|[-_])(?:auth(?:orization|entication)?|cookie|secret|token|key|api[-_]?key|"
+    r"credentials?|signature|password|bearer)(?:[-_]|$)",
+    re.I,
+)
 # Dotted placeholder with safe lookup path. Whitespace inside braces is OK.
 _TEMPLATE_PATTERN = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]+)*)\s*\}\}")
 
@@ -44,7 +41,7 @@ class TriggerDefinition:
     schedule: str | None = None
     # Webhook-specific
     path: str | None = None
-    secret: str | None = None
+    secret: str | None = field(default=None, repr=False)
     # Reaction-specific (Slack)
     emoji: str | None = None
     channels: tuple[str, ...] = ()
@@ -216,7 +213,13 @@ def render_prompt(
     if body is not None:
         sources["body"] = body
     if headers is not None:
-        sources["headers"] = headers
+        # Match the HTTP server's lowercase keys in offline previews too.
+        # Never pass the webhook secret or common credential headers to an agent.
+        sources["headers"] = {
+            key.lower(): value
+            for key, value in headers.items()
+            if not _CREDENTIAL_HEADER.search(key)
+        }
     if message is not None:
         sources["message"] = message
     if channel is not None:
@@ -260,6 +263,19 @@ def render_prompt(
     return _TEMPLATE_PATTERN.sub(replace, template)
 
 
+def resolve_webhook_secret(secret: str | None) -> str | None:
+    """Resolve environment references only when mounting an HTTP route."""
+    if not secret or not secret.startswith("${"):
+        return secret
+    match = _SECRET_REFERENCE.fullmatch(secret)
+    if not match:
+        raise ValueError("use a literal secret or a single ${ENV_VAR} reference")
+    value = os.getenv(match[1])
+    if not value or not value.strip():
+        raise ValueError(f"{match[1]} is unset or empty")
+    return value
+
+
 def verify_webhook_secret(expected: str | None, received: str | None) -> bool:
     """Constant-time comparison of a webhook secret header.
 
@@ -270,7 +286,7 @@ def verify_webhook_secret(expected: str | None, received: str | None) -> bool:
         return True
     if not received:
         return False
-    return hmac.compare_digest(expected, received)
+    return hmac.compare_digest(expected.encode(), received.encode())
 
 
 async def start_cron_scheduler(

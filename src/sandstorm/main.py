@@ -117,6 +117,7 @@ async def _setup_triggers(app: FastAPI):
         TriggerDefinition,
         load_triggers,
         render_prompt,
+        resolve_webhook_secret,
         start_cron_scheduler,
         verify_webhook_secret,
     )
@@ -149,8 +150,11 @@ async def _setup_triggers(app: FastAPI):
                 e2b_api_key=None,
                 openrouter_api_key=None,
             )
-        except ValueError as exc:
-            logger.error("[%s] trigger %s: %s", req_id, trigger.name, exc)
+        except ValueError:
+            # Validation errors can include the full request, including the payload.
+            logger.error(
+                "[%s] trigger %s: invalid prompt or provider settings", req_id, trigger.name
+            )
             return
         run_store.create(
             id=req_id,
@@ -176,10 +180,16 @@ async def _setup_triggers(app: FastAPI):
         if trigger.type != "webhook":
             continue
 
-        def _make_handler(t: TriggerDefinition):
+        try:
+            secret = resolve_webhook_secret(trigger.secret)
+        except ValueError as exc:
+            logger.error("Webhook trigger %r disabled: %s", trigger.name, exc)
+            continue
+
+        def _make_handler(t: TriggerDefinition, expected_secret: str | None):
             async def _handler(request: Request) -> JSONResponse:
                 header = request.headers.get("x-sandstorm-trigger-secret")
-                if not verify_webhook_secret(t.secret, header):
+                if not verify_webhook_secret(expected_secret, header):
                     return JSONResponse({"error": "invalid trigger secret"}, status_code=401)
                 try:
                     body = await request.json()
@@ -201,7 +211,7 @@ async def _setup_triggers(app: FastAPI):
 
         app.add_api_route(
             trigger.path or "",
-            _make_handler(trigger),
+            _make_handler(trigger, secret),
             methods=["POST"],
             name=f"trigger_{trigger.name}",
             summary=f"Sandstorm trigger: {trigger.name}",
