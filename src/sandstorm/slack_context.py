@@ -249,10 +249,13 @@ async def prepare_request(
         filter(None, (profile.get("system_prompt"), _SLACK_INSTRUCTIONS))
     )
     request.max_turns = config.get("max_turns", profile.get("max_turns"))
-    # A starter can reduce access, never add servers or silently lift a project limit.
-    tools = overlay.get("allowed_tools", config.get("allowed_tools"))
-    if "allowed_tools" in profile and "allowed_tools" not in overlay:
-        tools = [t for t in profile["allowed_tools"] if tools is None or t in tools]
-    if tools is not None:
-        request.allowed_tools = list(tools)
+    # Leave project defaults to _build_agent_config, including its Skill handling.
+    if "allowed_tools" in overlay:
+        request.allowed_tools = list(overlay["allowed_tools"])
+    elif "allowed_tools" in profile:
+        # A starter can only narrow the project tool list.
+        tools = config.get("allowed_tools")
+        request.allowed_tools = [
+            t for t in profile["allowed_tools"] if tools is None or t in tools
+        ]
     return request, binary_files

@@ -12,6 +12,7 @@ from slack_sdk.web.async_client import AsyncWebClient  # noqa: E402
 from slack_sdk.web.async_slack_response import AsyncSlackResponse  # noqa: E402
 
 from sandstorm import cancellation, slack  # noqa: E402
+from sandstorm.config import _build_agent_config  # noqa: E402
 from sandstorm.store import RunStore  # noqa: E402
 
 
@@ -162,6 +163,32 @@ def test_top_level_dm_native_session_and_deduplication(workspace):
     assert persisted.sandbox_id == "sandbox-1"
     assert persisted.agent_session_id == "session-1"
     assert persisted.raw_prompt == "Hello"
+
+
+@pytest.mark.parametrize(
+    ("overlay", "expected"),
+    [
+        ({}, ["Read", "Write", "Skill"]),
+        ({"model": "sonnet"}, ["Read", "Write", "Skill"]),
+        ({"starter": "support-triage"}, ["Read"]),
+        ({"allowed_tools": ["Write"]}, ["Write"]),
+        ({"allowed_tools": []}, []),
+    ],
+)
+def test_slack_keeps_project_skills_unless_channel_restricts_tools(
+    workspace, monkeypatch, overlay, expected
+):
+    config = {
+        "template_skills": True,
+        "allowed_tools": ["Read", "Write"],
+        "channels": {"C1": overlay},
+    }
+    monkeypatch.setattr("sandstorm.slack_context.load_sandstorm_config", lambda: config)
+    workspace.send(message(channel="C1"))
+    request, _, _ = workspace.runs[0]
+    agent, _ = _build_agent_config(request, config, {})
+    assert agent["allowed_tools"] == expected
+    assert config["allowed_tools"] == ["Read", "Write"]
 
 
 def test_channel_preserves_teammates_and_current_prompt_once(workspace):
