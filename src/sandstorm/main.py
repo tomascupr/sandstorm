@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from . import _LOG_DATEFMT, _LOG_FORMAT, __version__, cancellation, telemetry
@@ -25,7 +27,7 @@ from .config import load_project_dotenv as load_dotenv
 from .config import load_sandstorm_config
 from .e2b_api import webhook_request
 from .memory import memory_store
-from .models import QueryRequest
+from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES, QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
 from .slack_routes import router as slack_router
@@ -293,6 +295,47 @@ app.mount("/static", StaticFiles(directory=_PACKAGE / "static"), name="static")
 app.mount("/assets", StaticFiles(directory=_PACKAGE / "assets"), name="assets")
 
 
+class ValidationIssue(BaseModel):
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class InvalidRequest(BaseModel):
+    detail: list[ValidationIssue]
+
+
+_VALIDATION_RESPONSE: dict[int | str, dict] = {
+    422: {"model": InvalidRequest, "description": "Invalid request fields"}
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Keep useful field locations without echoing credentials or request contents."""
+    issues = []
+    for error in exc.errors():
+        loc, message, kind = error["loc"], error["msg"], error["type"]
+        # Dictionary keys are user data too. Our custom validators can include
+        # filenames or skill and agent names in their local error messages.
+        if (
+            len(loc) > 1
+            and loc[0] == "body"
+            and loc[1] in {"files", "extra_agents", "extra_skills"}
+        ):
+            loc = loc[:2]
+            if kind == "value_error":
+                if loc[1] == "files":
+                    message = (
+                        f"Use distinct relative paths for up to {MAX_INPUT_FILES} files "
+                        f"and {MAX_TEXT_BYTES:,} bytes of UTF-8 text combined."
+                    )
+                else:
+                    message = "Use only ASCII letters, numbers, underscores and hyphens in names."
+        issues.append(ValidationIssue(loc=loc, msg=message, type=kind))
+    return JSONResponse(InvalidRequest(detail=issues).model_dump(), status_code=422)
+
+
 @app.get("/", summary="Dashboard", description="Runs dashboard UI.", response_class=HTMLResponse)
 async def dashboard():
     return HTMLResponse(
@@ -310,6 +353,7 @@ async def dashboard():
 
 @app.get(
     "/runs",
+    responses=_VALIDATION_RESPONSE,
     dependencies=[Depends(verify_api_token)],
     summary="List runs",
     description="Returns recent agent runs, newest first.",
@@ -323,7 +367,12 @@ async def list_runs(
     return run_store.list(limit=limit, summary=view == "summary")
 
 
-@app.get("/health", summary="Health check", description="Returns 200 if the server is running.")
+@app.get(
+    "/health",
+    responses=_VALIDATION_RESPONSE,
+    summary="Health check",
+    description="Returns 200 if the server is running.",
+)
 async def health(deep: bool = Query(False, description="Run deep health checks")):
     result: dict = {"status": "ok", "version": __version__}
     if not deep:
@@ -404,6 +453,13 @@ async def e2b_webhook(request: Request):
 @app.post(
     "/query",
     dependencies=[Depends(verify_api_token)],
+    response_class=EventSourceResponse,
+    responses={
+        **_VALIDATION_RESPONSE,
+        200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
+        401: {"description": "Missing or rejected bearer token"},
+        503: {"description": "Could not save memory before execution"},
+    },
     summary="Run agent in sandbox",
     description=(
         "Execute a Claude Agent SDK query in an isolated E2B sandbox."
@@ -495,6 +551,7 @@ async def query(request: QueryRequest):
 
 @app.post(
     "/runs/{run_id}/cancel",
+    responses=_VALIDATION_RESPONSE,
     dependencies=[Depends(verify_api_token)],
     summary="Cancel an in-flight run",
     description=(

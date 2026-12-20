@@ -38,8 +38,13 @@ curl --fail --no-buffer http://127.0.0.1:8000/query \
 ```
 
 Only `prompt` is required in the body when the server has [provider
-credentials](configuration.md#providers). Invalid input returns HTTP 422.
-Missing or rejected bearer credentials return HTTP 401 when auth is enabled.
+credentials](configuration.md#providers). Missing or rejected bearer credentials
+return HTTP 401 when auth is enabled.
+
+Invalid input returns HTTP 422 before execution. Each item in `detail` contains
+the field location (`loc`), a correction hint (`msg`) and an error code (`type`).
+For example, `["body", "timeout"]` points to the timeout in your request.
+The response omits submitted values, file names and custom agent or skill names.
 
 | Field | Type | Behavior |
 | --- | --- | --- |
@@ -48,7 +53,7 @@ Missing or rejected bearer credentials return HTTP 401 when auth is enabled.
 | `max_turns` | integer | At least 1. Omit to use the project or SDK default |
 | `timeout` | integer | 5 to 3,600 seconds, defaulting to project timeout or 300 |
 | `max_budget_usd` | number | Use a positive, finite amount for the SDK model budget. E2B and third-party tools are billed separately |
-| `files` | object | Relative paths under `/home/user` mapped to text. At most 20 files and 10,000,000 UTF-8 bytes combined |
+| `files` | object | Distinct relative paths under `/home/user` mapped to text. At most 20 files and 10,000,000 UTF-8 bytes combined. A path cannot be both a file and a directory |
 | `include_partial_messages` | boolean | Default `false`. Set `true` for incremental SDK events alongside full messages |
 | `output_format` | object | Override [structured output](configuration.md#structured-output). An empty object disables it |
 | `allowed_tools` | string array | Replace the project [tool list](configuration.md#tool-access). An empty list disables built-ins and MCP servers |
