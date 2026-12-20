@@ -48,9 +48,26 @@ def test_local_match(text, kind, topics):
 
 
 @pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        ("Owner: Treasury migration — <@U123>.", "treasury migration"),
+        ("Owner: Maya manages inventory", "inventory"),
+        ("Za sklad odpovídá Petr.", "sklad"),
+        ("Honza odpovídá za sklad.", "sklad"),
+        ("Für die Inventur ist Martin zuständig.", "inventur"),
+        ("Zuständig für Einkauf sind Lisa und Max.", "einkauf"),
+    ],
+)
+def test_owner_labels_keep_the_topic_without_the_name(text, tags):
+    candidate = local_candidate(text)
+    assert candidate and candidate.kind == "owner" and candidate.tags == tags
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Who owns billing?",
+        "Maya owns billing？",
         "Who owns pricing",
         "The pricing owner is TBD",
         "Kdo odpovídá za vrácení peněz",
@@ -60,6 +77,9 @@ def test_local_match(text, kind, topics):
         "Policy discussion tomorrow.",
         "We haven't decided how to roll out Atlas.",
         "Maybe Alice owns checkout",
+        "Myslim, ze za sklad odpovida Ondrej.",
+        "Predbezne rozhodnuti: Sklad se stehuje do Prahy.",
+        "Vorlaufiger Beschluss: Wir ziehen nach Dresden.",
         "Vorschlag: Tom ist für Einkauf verantwortlich.",
         "Návrh rozhodnutí: schválit změnu cen.",
         "Decision: send details to someone@example.com",

@@ -18,25 +18,27 @@ SourceKey = tuple[str, str, str]  # workspace, channel, message timestamp
 
 _DAY = 86400
 _DELETED = 2**63 - 1
-_KINDS = {"decision", "owner", "process", "fact"}
-_KIND_WORDS = {kind: kind for kind in _KINDS} | {
-    "decisions": "decision",
-    "rozhodnuti": "decision",
-    "beschluss": "decision",
-    "owners": "owner",
-    "owns": "owner",
-    "vlastnik": "owner",
-    "verantwortlich": "owner",
-    "processes": "process",
-    "postup": "process",
-    "prozess": "process",
-    "facts": "fact",
-    "fakt": "fact",
+_KINDS = {
+    "decision": (
+        "decisions decide decided agreed approved rozhodnuti rozhodli schvalili "
+        "beschluss beschlossen entscheidung entschieden"
+    ),
+    "owner": (
+        "owners owns owned manages responsible vlastnik vlastni odpovida zodpovida "
+        "verantwortlich zustandig betreut"
+    ),
+    "process": (
+        "processes procedure runbook sop policy postup proces pravidlo prozess ablauf "
+        "richtlinie regel"
+    ),
+    "fact": "facts fakt",
 }
+_KIND_WORDS = {word: kind for kind, words in _KINDS.items() for word in (kind, *words.split())}
 _COMMON = (
-    "a an and are at by did do does for from how in is it of on or our the to was we what when "
-    "where which who why with co je jak kdy kdo kde na o pro se v ve z der die das ein ist "
-    "und wer wie"
+    "a an about after and are at before by did do does for from how in is it of on or our "
+    "the to was we what when where which who why with you your "
+    "co je jak jsme kdy kdo kde na o pro se v ve z za "
+    "der die das ein fur haben ist und wann wer wie wir"
 )
 _STOP_WORDS = frozenset(_COMMON.split())
 
@@ -106,11 +108,15 @@ def _source(team: str, channel: str, ts: str) -> bytes:
     return hashlib.sha256(f"{team}\0{channel}\0{_version(ts)}".encode()).digest()
 
 
+def fold_text(text: str) -> str:
+    """Match topic words and certainty cues even when people omit accents."""
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in folded if not unicodedata.combining(c))
+
+
 def terms(text: str) -> list[str]:
     """Use the same Unicode folding and tokenization for extraction and lookup."""
-    folded = unicodedata.normalize("NFKD", text.casefold())
-    plain = "".join(c for c in folded if not unicodedata.combining(c))
-    return [word for word in re.findall(r"[^\W_]+", plain) if word not in _STOP_WORDS]
+    return [word for word in re.findall(r"[^\W_]+", fold_text(text)) if word not in _STOP_WORDS]
 
 
 def _index(db: sqlite3.Connection, fact: Fact) -> None:
@@ -343,6 +349,9 @@ class BrainStore:
         # unrelated owners. A category on its own is also useful for browsing.
         kind = next((_KIND_WORDS[word] for word in words if word in _KIND_WORDS), None)
         tokens = [word for word in words if word not in _KIND_WORDS]
+        # A project name is a better signal than a match on the word "project".
+        if len(tokens) > 1:
+            tokens = [w for w in tokens if w not in {"project", "projekt", "projektu"}] or tokens
         limit = min(limit, 100)
         params: list[str | int] = [team_id]
         if tokens:

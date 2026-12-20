@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .brain import terms
+from .brain import fold_text, terms
 from .models import PROVIDER_TOGGLE_KEYS
 
 Kind = Literal["decision", "owner", "process", "fact"]
@@ -29,15 +28,17 @@ class Candidate:
 # Shortlist only self-contained assertions. Ignore secrets and contact details even if
 # they appear outside the sentence that triggered the match.
 _EXCLUDE = re.compile(
-    r"^\W*(?:who|what|why|which|when|did|has|is|kdo|kdy|proč|jak|wer|wann|hat|ist)\b|"
-    r"[?？\x60]|@@|[\w.+-]@[\w.-]|\d(?:[\s().+-]*\d){8}|"
+    r"^\W*(?:who|what|why|which|when|did|has|is|kdo|kdy|proc|jak|wer|wann|hat|ist)\b|"
+    r"[?\x60]|@@|[\w.+-]@[\w.-]|\d(?:[\s().+-]*\d){8}|"
     r"(?<![a-z])(?:secret|password|passwort|heslo|token|cookie|bearer|credentials?|"
     r"api[ _-]?key|private[ _-]?key)(?![a-z])|"
     r"xox[baprs]-|sk-(?:ant-|proj-)|ghp_|n['’]t\b|"
     r"\b(?:maybe|might|could|should|perhaps|proposal|propose|proposed|draft|if|not|never|"
-    r"pending|tentative|undecided|unassigned|tbd|tbc|"
-    r"možná|návrh|pokud|není|nebylo|asi|vielleicht|wenn|nicht|entwurf|vorschlag)\b",
-    re.I,
+    r"pending|tentative|undecided|unassigned|tbd|tbc|probably|unconfirmed|unsure|"
+    r"(?:i|we) (?:think|believe|guess|suspect)|"
+    r"mozna|navrh|pokud|neni|nebylo|asi|myslim(?:e)?|nejspis|predbezn\w*|"
+    r"vielleicht|wenn|nicht|entwurf|vorschlag|vermutlich|vorlaufig\w*|"
+    r"ich glaube|wir glauben)\b",
 )
 _MARKERS: dict[Kind, str] = {
     "decision": (
@@ -51,7 +52,7 @@ _MARKERS: dict[Kind, str] = {
     ),
     "process": (
         r"(?:process|procedure|runbook|policy|sop|postup|pravidlo|proces|prozess|"
-        r"ablauf|richtlinie)(?=[* ]*[:–—-])|policy is to|process is to|must be|musi byt"
+        r"ablauf|richtlinie|regel)(?=[* ]*[:–—-])|policy is to|process is to|must be|musi byt"
     ),
     "fact": (
         r"(?:fact|fakt)(?=[* ]*:)|source of truth|deadline is|is now live|effective from|"
@@ -63,22 +64,25 @@ _TENTATIVE = re.compile(
     r"prebira|wir werden|wir nutzen|ubernimmt|sla|the policy is|the process is)\b"
 )
 _NOISE = set(
-    "person this that now all as use using will which please must be approved decided "  # noqa: SIM905
-    "jsme bude byl byla mit do za jak od ma wir den dem von zu fur hat haben ab wird eine "
-    "einen sind ist sich am im zum soll neu chose have within days today tomorrow yesterday "
+    "person this that now all as use using will please must be approved decided "  # noqa: SIM905
+    "bude byl byla mit od ma den dem von zu hat ab wird eine "
+    "einen sind sich am im zum soll neu chose have within days today tomorrow yesterday "
     "agreed ahoj vsichni ubernehmen neue neuen nova new next week friday monday tuesday wednesday "
     "thursday saturday sunday".split()
 )
 
 
-def _clean(text: str) -> str:
+def _clean(text: str) -> tuple[str, str] | None:
+    """Return sanitized model input and its folded form for local matching."""
     if len(text) > 2500:
-        return ""
+        return None
     # No link destinations, Slack ids, custom emoji, or @handles in model input or labels.
     text = re.sub(r"<@[^>]+>|(?<!\w)@[\w.-]+", "person", text)
     text = re.sub(r"<[^>]*>|https?://\S+|:[\w+-]+:", " ", text, flags=re.I)
     text = re.sub(r"\b[UWC](?=[A-Z]*\d)[A-Z0-9]{7,}\b", "", text)
-    return "" if _EXCLUDE.search(text) else " ".join(text.split())
+    safe = " ".join(text.split())
+    plain = fold_text(safe)
+    return None if not safe or _EXCLUDE.search(plain) else (safe, plain)
 
 
 def _labels(kind: Kind, words: list[str], certain: bool) -> Candidate | None:
@@ -92,37 +96,50 @@ def _labels(kind: Kind, words: list[str], certain: bool) -> Candidate | None:
     return Candidate(kind, " ".join(chosen), " ".join(chosen[:2]), certain)
 
 
+def _owner_topic(marker: str, before: str, after: str) -> str:
+    """Keep the responsibility, dropping the person on either side of the marker."""
+    if marker in ("verantwortlich", "zustandig") and "fur " in before:
+        # "Lisa ist für X verantwortlich" and "Für X ist Lisa zuständig".
+        topic = before.partition("fur ")[-1]
+    elif marker in ("owner", "vlastnik") and before.strip("* "):
+        return before
+    elif marker in ("owner", "vlastnik", "verantwortlich", "zustandig"):
+        # A heading such as "Owner: Maya" has no topic. Require either an
+        # anonymized Slack mention or words that separate the person from the task.
+        if re.search(r"\bperson\b", after):
+            return after
+        parts = re.split(
+            r"\b(?:for|pro|of|fur|leads|handles|manages|maintains|resi|vede|spravuje|"
+            r"betreut|leitet|verwaltet)\b",
+            after,
+            maxsplit=1,
+        )
+        topic = parts[1] if len(parts) == 2 else ""
+    else:
+        if marker in ("odpovida", "zodpovida") and (subject := re.search(r"\bza (.+)", before)):
+            return subject[1]
+        return before if marker == "owned by" else after
+    return re.split(r"\b(?:ist|sind)\b", topic, maxsplit=1)[0]
+
+
 def local_candidate(text: str) -> Candidate | None:
     """Only certain matches are usable on their own. The rest need model confirmation."""
-    safe = _clean(text)
-    if not safe:
+    cleaned = _clean(text)
+    if not cleaned:
         return None
-    plain = "".join(
-        c for c in unicodedata.normalize("NFKD", safe.casefold()) if not unicodedata.combining(c)
-    )
+    _, plain = cleaned
     certain = False
     for kind, marker in _MARKERS.items():
         match = re.search(rf"\b(?:{marker})\b", plain)
         if match:
             before, after = plain[: match.start()], plain[match.end() :]
-            # Avoid storing the name on the person side of "Alice owns X" / "X owned by Alice".
-            if kind == "owner" and "person" not in plain:
-                if match[0] in ("owner", "vlastnik"):
-                    parts = re.split(r"\b(?:for|pro|of)\b| [–—-] ", after, maxsplit=1)
-                    after = parts[1] if len(parts) == 2 and not before.strip("* ") else ""
-                elif match[0] in ("verantwortlich", "zustandig"):
-                    if "fur " in before:
-                        before, after = before.partition("fur ")[-1], ""
-                    else:
-                        before, after = "", after.partition("fur ")[-1]
-                elif match[0] == "owned by" or before.startswith("za "):
-                    after = ""
-                else:
-                    before = ""
+            if kind == "owner":
+                plain = _owner_topic(match[0], before, after)
             elif match[0] in ("approved", "decided") and terms(after):
                 # Preserve an explicit project heading, drop the speaker's name.
-                before = before.rpartition(":")[0]
-            plain = f"{before} {after}"
+                plain = f"{before.rpartition(':')[0]} {after}"
+            else:
+                plain = f"{before} {after}"
             certain = True
             break
     else:
@@ -194,9 +211,10 @@ async def classify(text: str, candidate: Candidate) -> Candidate | None:
     """Reject ambiguous answers. Only provider unavailability permits local fallback."""
     from anthropic import AnthropicError, AsyncAnthropic
 
-    safe = _clean(text)
-    if not safe:
+    cleaned = _clean(text)
+    if not cleaned:
         return None
+    safe, _ = cleaned
     provider = _provider()
     if not provider:
         raise ClassificationUnavailable
