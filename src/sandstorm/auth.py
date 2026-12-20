@@ -10,17 +10,15 @@ MIN_KEY_LENGTH = 32
 
 # Cached keys, populated at startup via load_api_keys()
 _valid_keys: list[str] = []
-_auth_enabled: bool = False
 
 
 def load_api_keys() -> None:
     """Load and validate API keys at startup. Call once during lifespan."""
-    global _valid_keys, _auth_enabled
+    global _valid_keys
 
     api_key = os.environ.get("SANDSTORM_API_KEY")
     if not api_key:
         _valid_keys = []
-        _auth_enabled = False
         logging.info("SANDSTORM_API_KEY not set — authentication disabled")
         return
 
@@ -33,12 +31,11 @@ def load_api_keys() -> None:
         keys.append(previous)
 
     _valid_keys = keys
-    _auth_enabled = True
     logging.info("Authentication enabled (key length: %d)", len(api_key))
 
 
 def is_auth_enabled() -> bool:
-    return _auth_enabled
+    return bool(_valid_keys)
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -49,7 +46,7 @@ async def verify_api_token(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> str | None:
     """Dependency for FastAPI routes - validates Bearer token if auth is enabled."""
-    if not _auth_enabled:
+    if not is_auth_enabled():
         return None
 
     if not credentials:

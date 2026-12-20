@@ -80,7 +80,6 @@ def calls(monkeypatch):
 @pytest.fixture
 def local_app(test_env, monkeypatch, calls):
     monkeypatch.setattr(auth, "_valid_keys", [])
-    monkeypatch.setattr(auth, "_auth_enabled", False)
     auth.load_api_keys()
     app = FastAPI()
     app.include_router(ag_ui.router)
