@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="196" viewBox="0 0 960 196"
+     role="img" aria-labelledby="name motto">
+  <title id="name">Sandstorm</title>
+  <desc id="motto">Build the AI that runs your company. Own it.</desc>
+  <style>
+    .compact { display: none }
+    @media (max-width: 570px) {
+      .wordmark { transform: translateY(-30px) }
+      .wide { display: none }
+      .compact { display: inline }
+    }
+  </style>
+  <defs>
+    <clipPath id="frame">
+      <rect width="960" height="196" rx="18"/>
+    </clipPath>
+    <linearGradient id="sand" gradientUnits="userSpaceOnUse" x1="505" y1="55" x2="968" y2="137">
+      <stop stop-color="#ff9d30" stop-opacity="0"/>
+      <stop offset=".37" stop-color="#ff9d30" stop-opacity=".65"/>
+      <stop offset=".63" stop-color="#ffcf83"/>
+      <stop offset=".83" stop-color="#ffaf35"/>
+      <stop offset="1" stop-color="#ff9940" stop-opacity=".5"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="960" height="196" fill="#1a1b30"/>
+    <!-- Contours fold around the eye of the storm. -->
+    <g fill="none" stroke="url(#sand)" stroke-width="1.5" stroke-linecap="round">
+      <path d="M470 40C626 80 677 -53 838 -18S963 11 1024 2" opacity=".6"/>
+      <path d="M486 57C649 69 693 -41 823 -7S934 38 1018 15" opacity=".48"/>
+      <path d="M484 72C621 86 655 -10 795 2S926 62 1005 24"/>
+      <path d="M503 84C613 98 675 -5 804 15S931 81 1018 25" stroke-width="2.6"/>
+      <path d="M514 97C611 105 676 5 795 23S947 116 1011 48" opacity=".5"/>
+      <path d="M540 111C649 87 695 13 805 35S943 143 1011 71" opacity=".8"/>
+      <path d="M562 123C625 116 705 28 795 42S911 168 1005 96" stroke-width="2"/>
+      <path d="M558 140C692 80 711 38 798 54S917 186 1003 113" opacity=".55"/>
+      <path d="M550 166C642 143 718 40 803 66S901 197 998 147"/>
+      <path d="M500 180C649 188 706 63 786 73S877 181 983 176" opacity=".5"/>
+      <path d="M507 187C681 204 700 85 783 85S868 199 980 183" stroke-width="2.5"/>
+      <path d="M519 196C670 221 718 105 778 98S875 211 977 198" opacity=".65"/>
+      <path d="M565 210C697 219 729 108 781 111S852 235 973 206"/>
+      <path d="M601 225C711 209 736 129 777 126S839 222 934 229" opacity=".54"/>
+      <path d="M622 234C698 231 747 141 779 142S822 237 904 238"/>
+    </g>
+    <g fill="#ffc16a">
+      <circle cx="640" cy="27" r="2"/><circle cx="656" cy="58" r="1.6"/>
+      <circle cx="682" cy="114" r="2.5"/><circle cx="607" cy="135" r="1.6"/>
+      <circle cx="733" cy="24" r="2"/><circle cx="744" cy="93" r="2"/>
+      <circle cx="722" cy="162" r="1.8"/><circle cx="797" cy="35" r="2.4"/>
+      <circle cx="778" cy="169" r="4"/><circle cx="825" cy="81" r="1.5"/>
+      <circle cx="852" cy="101" r="3"/><circle cx="868" cy="27" r="1.8"/>
+      <circle cx="890" cy="167" r="1.8"/><circle cx="920" cy="72" r="2.5"/>
+      <circle cx="931" cy="24" r="1.8"/><circle cx="939" cy="143" r="1.4"/>
+    </g>
+  </g>
+
+  <g fill="#fff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+    <text class="wordmark" x="40" y="101" font-size="76" font-weight="700" letter-spacing="-3.6">Sandstorm</text>
+    <text class="wide" x="44" y="149" font-size="26" letter-spacing="-.5">Build the AI that runs your company. <tspan fill="#ffbf5d" font-weight="700">Own it.</tspan></text>
+    <text class="compact" x="44" y="121" font-size="43" letter-spacing="-1">Build the AI that runs<tspan x="44" y="168">your company. </tspan><tspan fill="#ffbf5d" font-weight="700">Own it.</tspan></text>
+  </g>
+</svg>

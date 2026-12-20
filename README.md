@@ -1,111 +1,91 @@
-# Sandstorm
+# ![Sandstorm. Build the AI that runs your company. Own it.](docs/assets/sandstorm.svg)
 
-**Build the AI that runs your company. Own it.**
+**Sandstorm is an open-source AI teammate for Slack.** It builds a company brain
+from the internal public channels you invite it to. Ask what your team decided
+and get links to the original messages. Give it two spreadsheets and get back
+a CSV of what changed. You host the app and decide which actions need approval.
 
-Sandstorm is an open-source company agent that works in Slack. It learns where your
-team makes decisions, finds the original evidence and helps people act on it.
-You control its memory, tools and approvals.
+[**Try the demo**](#try-it-without-keys) · [Slack setup](docs/slack.md#install-a-test-app) · [Compare agents](docs/comparison.md) · [Docs](docs/README.md)
 
-[Try the demo](#try-it-without-keys) · [Connect Slack](docs/slack.md) · [How it learns](docs/company-brain.md) · [Compare agents](docs/comparison.md) · [Deploy](docs/deployment.md)
+## Can we launch on 18 May?
 
-## Take a decision from Slack to launch
+The pickup lockers passed all 20 test scans. Is that enough to open them to
+customers? In this example, you run `/brain lockers` and choose **DM me a progress check**.
 
-> **Operations** · We agreed to pilot pickup lockers for 20 customers. Jo owns the scanner test.
-> Launch requires a passing test and Support approval.
+> **Sandstorm** · Private reply
 >
-> **Jo** · All 20 test scans passed.
+> **Wait for Support.** Jo confirmed all 20 scans passed. The pilot also
+> requires Support's approval, and I found no sign-off in this thread.
 >
-> **You** · Select **DM me a progress check** on the locker pilot.
->
-> **Sandstorm** · **Support approval is still open.** Jo confirmed all 20 test scans passed.
-> I found no sign-off in this thread.
-> [1] Launch decision · [2] Jo's test results
+> [1 · Launch decision](docs/company-brain.md#the-launch-decision) · [2 · Jo's test results](docs/company-brain.md#the-scanner-update)
 
-This example shows a private progress check. Sandstorm verifies the Slack messages
-before replying. Open the numbered links to check its interpretation.
-
-1. **Find the decision.** Invite Sandstorm to an approved public channel. It quietly
-   learns topic words and source references for decisions, owners, processes and facts.
-   Open **Home → Browse knowledge** or run `/brain lockers` to inspect the result.
-2. **Make the plan.** Choose **DM me a plan** for a private, cited review. For a file
-   the team can use, the [rollout example](examples/company-agent/README.md) turns a
-   clipboard reaction into a Markdown plan in the original thread.
-3. **Decide what can run.** Give the agent a small set of tools. Require the requester
-   to approve selected calls, such as a write to an issue tracker. Existing automation
-   continues by default.
-4. **Check what changed.** After someone reports progress in the thread, choose
-   **DM me a progress check**. Sandstorm compares the decision with recent replies.
-   Anyone with access can inspect the evidence. The source author or an admin can
-   correct or forget an entry.
+[Read the sample report](examples/company-agent/rollout-check.md) and follow
+the evidence in this fictional thread. In a Slack test channel,
+[add Support's reply](docs/company-brain.md#try-a-different-outcome) and see what changes.
 
 ## Try it without keys
 
-From this checkout, use [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from
+the repository root.
 
 ```sh
-uv sync --locked --extra slack
-source .venv/bin/activate
-ds demo
-ds demo --prompt
+uv run --locked ds demo
 ```
 
-The offline demo runs the real local classifier on the fictional decision and
-shows the exact task a reaction would start. It stops before contacting Slack,
-a model or a sandbox.
+See which words Sandstorm learns from the decision and what a 📋 reaction
+would ask it to do. Add `--prompt` to inspect the exact request. After
+installation the demo runs offline without Slack, a model or a sandbox.
 
-For live work, [create a project](docs/getting-started.md), set your E2B and
-[model provider](docs/multi-llm.md) credentials, then connect a test workspace.
+**Ready for Slack?** Live tasks use your E2B and [model provider](docs/multi-llm.md)
+accounts. Start in one internal public test channel and tell members what
+Sandstorm will learn before inviting it.
 
-```sh
-ds init
-cd general-assistant
-ds slack manifest
-ds slack setup
-ds slack verify
-ds slack start
-```
+- [Run the locker pilot](examples/company-agent/README.md#try-it-in-a-slack-test-channel)
+  to turn a 📋 reaction into a rollout plan in the original thread.
+- [Set up a general assistant](docs/getting-started.md#start-a-project)
+  for research, files and operations. Choose from [seven starters](examples/README.md).
 
-Accept the default starter. Choose **No** when the wizard offers to start immediately
-so you can verify the installation first. The default learns from eligible messages
-in **every internal public channel the bot joins**. Inform members and review the
-[Slack setup](docs/slack.md) before inviting it. Use `--no-brain` or `--no-search`
-with the manifest and setup commands to disable either feature.
+## Put Sandstorm to work
 
-## One teammate for everyday work
-
-| Ask in Slack | What to expect |
+| Ask in Slack | How it works |
 | --- | --- |
-| “Who owns the returns process?” | A lookup across eligible company knowledge and public Slack messages. In channels, wider matches are shown privately to the requester. |
-| “Compare these suppliers and link to current prices.” | Research with the web tools you enable. Ask for the sources and any missing evidence. |
-| “Read these two spreadsheets and send back the accounts that changed.” | Files from the thread enter an isolated sandbox. Generated files return to the thread. |
-| “Open an issue for the missing sign-off.” | A separate action through a configured [MCP tool](docs/custom-mcps.md), with an optional [one-time approval](docs/slack.md#approve-selected-tools). |
-| “Make this a weekly report.” | An operator can add a [scheduled trigger](docs/triggers.md) and preview the request before enabling it. |
+| “Who owns returns now?” | Sandstorm checks [company knowledge and live public search](docs/company-brain.md#what-gets-verified) when available. Matches from other channels go only to you. |
+| “Compare these suppliers. Show prices, sources and gaps.” | The [research starter](src/sandstorm/starters/research-brief/README.md) uses the web tools you enable. |
+| “Compare these two exports. Send back a CSV of overdue accounts.” | Attach the files in [a Slack thread](docs/slack.md#try-it-in-slack). Sandstorm works in an isolated sandbox and returns files to that thread. |
+| “Open an issue for the missing sign-off.” | Connect an [MCP tool](docs/custom-mcps.md) and choose whether the requester must [approve the exact call](docs/slack.md#approve-selected-tools). |
 
-Sourced Slack answers are read-only and use a fresh session. Ordinary tool tasks can
-resume a paused sandbox for the same requester in a thread. You can stop a run in
-Slack, inspect server history and [replay eligible prompts](docs/replay.md)
-in a fresh sandbox. Live work incurs provider and sandbox costs.
+Sourced Slack answers are read-only. Ask separately for a file or action in
+the thread where it belongs. You can stop work in Slack, resume eligible
+tasks in the same thread or [schedule a recurring job](docs/triggers.md#cron).
+
+## Own the company brain
+
+**Your team can fix what the agent remembers.** By default Sandstorm learns
+from new messages in every internal public channel it joins. It saves topic
+words and source references in SQLite. It skips private channels and DMs.
+Before sharing a sourced answer it rechecks the evidence in Slack.
+Source authors and admins can [correct or forget an entry](docs/company-brain.md#correct-forget-or-stop-learning).
+
+**You decide when to ask a person.** Keep procedures in [Markdown skills](examples/company-agent/skills/decision-to-rollout/SKILL.md).
+[Limit tools by channel](docs/slack.md#set-channel-defaults) and require
+one-time approval for selected calls. Approvals are off by default.
+
+**You run the service.** The [MIT-licensed project](LICENSE) includes the Slack
+app, knowledge store, scheduler, API and clients. Live runs use E2B and the
+Claude Agent SDK. [Choose a provider](docs/multi-llm.md) such as Anthropic,
+Bedrock, Vertex AI, Microsoft Foundry or OpenRouter. You pay for the model
+and sandbox. [Review what leaves your server](docs/faq-vs-managed-agents.md#where-does-our-data-go).
+
+[Compare Sandstorm with Claude Tag, Viktor, Grok Team Bots and open alternatives](docs/comparison.md)
+or [try the same pilot in each](docs/comparison.md#what-to-prove-before-choosing).
+
+## See what ran and what it cost
+
+[Deploy one worker](docs/deployment.md) with persistent storage. The
+[dashboard](docs/api.md#run-history-in-the-browser) shows active work, errors
+and reported costs. Inspect a run, stop it or [replay an eligible request](docs/replay.md)
+from the CLI.
 
 ![Sandstorm run history with fictional tasks, status, model and costs](docs/assets/run-history.png)
 
-## What you own
-
-The [MIT-licensed code](LICENSE) includes the Slack app, knowledge store,
-approval logic, API, scheduler and clients. Knowledge lives in SQLite. Saved
-preferences and server history use local files. Skills are readable Markdown.
-
-You host the service. Execution uses **E2B** and the **Claude Agent SDK**.
-Choose direct Anthropic, Bedrock, Vertex AI, Microsoft Foundry, OpenRouter or
-a compatible Anthropic Messages gateway. The sandbox, model and connected tools
-receive data needed for their work and have their own terms. Protect storage and
-review [data handling](docs/company-brain.md) before using internal information.
-
-Start with one worker and persistent storage. The [comparison](docs/comparison.md)
-covers Claude Tag, Viktor, Grok Team Bots, OpenBot, Supermemory Company Brain,
-Centaur and OpenClaw. For runtime choices see [the migration guide](docs/faq-vs-managed-agents.md).
-
-## Build on Sandstorm
-
-- **Configure** [Project settings](docs/configuration.md) · [Saved preferences](docs/memory.md) · [OpenRouter](docs/openrouter.md) · [Skills and triggers](examples/company-agent/README.md)
-- **Integrate** [HTTP and SSE](docs/api.md) · [Python](docs/client.md) · [TypeScript](clients/typescript/README.md) · [OpenBot and AG-UI](docs/openbot.md) · [Claude Managed Agents](docs/managed-agents-interop.md)
-- **Operate** [Deployment](docs/deployment.md) · [OpenTelemetry](docs/observability.md) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Developer guides](docs/README.md#build-a-workflow) · [Python and TypeScript](docs/client.md) · [OpenBot](docs/openbot.md) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
