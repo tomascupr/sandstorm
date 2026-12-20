@@ -1,6 +1,4 @@
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -18,14 +16,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 
 from . import _LOG_DATEFMT, _LOG_FORMAT, __version__, cancellation, telemetry
 from .auth import load_api_keys, verify_api_token
 from .config import load_project_dotenv as load_dotenv
 from .config import load_sandstorm_config
-from .e2b_api import webhook_request
+from .e2b_api import LifecycleEvent, verify_webhook_signature, webhook_request
 from .memory import memory_store
 from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES, QueryRequest
 from .outcome import RunOutcome
@@ -405,7 +403,7 @@ async def health(deep: bool = Query(False, description="Run deep health checks")
     summary="E2B webhook receiver",
     description=(
         "Receives E2B sandbox lifecycle events (created, updated, killed) for logging"
-        " and diagnostics. Verifies HMAC signature when SANDSTORM_WEBHOOK_SECRET is set."
+        " and diagnostics. Verifies E2B signatures when SANDSTORM_WEBHOOK_SECRET is set."
     ),
 )
 async def e2b_webhook(request: Request):
@@ -413,43 +411,32 @@ async def e2b_webhook(request: Request):
     body = await request.body()
 
     with get_tracer().start_as_current_span("webhook.e2b") as span:
-        # Verify HMAC signature when a secret is configured
-        if _WEBHOOK_SECRET:
-            raw_signature = request.headers.get("e2b-signature", "")
-            # Strip optional "sha256=" prefix (common webhook convention)
-            signature = raw_signature.removeprefix("sha256=")
-            expected = hmac.new(_WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(signature, expected):
-                logger.warning("E2B webhook: invalid signature — rejecting")
-                sig_err = ValueError("invalid webhook signature")
-                set_span_error(span, sig_err)
-                record_error(error_type="webhook_signature")
-                return JSONResponse({"error": "invalid signature"}, status_code=401)
+        signature = request.headers.get("e2b-signature", "")
+        if _WEBHOOK_SECRET and not verify_webhook_signature(_WEBHOOK_SECRET, body, signature):
+            logger.warning("E2B webhook rejected an invalid signature")
+            set_span_error(span, ValueError("invalid webhook signature"))
+            record_error(error_type="webhook_signature")
+            return JSONResponse({"error": "invalid signature"}, status_code=401)
 
         try:
-            payload = json.loads(body)
-        except json.JSONDecodeError as exc:
-            set_span_error(span, exc)
+            event = LifecycleEvent.model_validate_json(body)
+        except ValidationError:
+            set_span_error(span, ValueError("invalid lifecycle event"))
             record_error(error_type="webhook_json")
-            return JSONResponse({"error": "invalid JSON"}, status_code=400)
+            return JSONResponse({"error": "invalid JSON lifecycle event"}, status_code=400)
 
-        event_type = payload.get("type", "unknown")
-        sandbox_id = payload.get("sandboxId", "unknown")
-        metadata = (payload.get("eventData") or {}).get("sandbox_metadata") or {}
-        request_id = metadata.get("request_id", "unknown")
-
-        span.set_attribute("sandstorm.webhook.event_type", event_type)
-        span.set_attribute("sandstorm.sandbox_id", sandbox_id)
-        span.set_attribute("sandstorm.request_id", request_id)
+        span.set_attribute("sandstorm.webhook.event_type", event.type)
+        span.set_attribute("sandstorm.sandbox_id", event.sandbox_id)
+        span.set_attribute("sandstorm.request_id", event.request_id)
 
         logger.info(
             "[%s] E2B lifecycle event: %s sandbox=%s",
-            request_id,
-            event_type,
-            sandbox_id,
+            event.request_id,
+            event.type,
+            event.sandbox_id,
         )
 
-        record_webhook_event(event_type=event_type)
+        record_webhook_event(event_type=event.type)
         return {"status": "ok"}
 
 

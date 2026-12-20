@@ -11,7 +11,7 @@ import click
 
 from .cli_project import upsert_env_file
 from .config import load_project_dotenv as load_dotenv
-from .e2b_api import E2BApiError, webhook_request
+from .e2b_api import E2BApiError, webhook_request, webhook_signature
 
 
 def _get_e2b_api_key(explicit: str | None) -> str:
@@ -142,19 +142,16 @@ def webhook_test(url: str, secret: str | None) -> None:
 
     payload = json.dumps(
         {
+            "version": "v2",
             "type": "sandbox.lifecycle.test",
-            "sandboxId": "test-sandbox-000",
-            "eventData": {"sandbox_metadata": {"request_id": "test0000"}},
+            "sandbox_id": "test-sandbox-000",
+            "event_data": {"sandbox_metadata": {"request_id": "test0000"}},
         }
     ).encode()
 
     headers = {"Content-Type": "application/json"}
     if secret:
-        import hashlib
-        import hmac
-
-        sig = hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
-        headers["e2b-signature"] = f"sha256={sig}"
+        headers["e2b-signature"] = webhook_signature(secret, payload)
 
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
     try:

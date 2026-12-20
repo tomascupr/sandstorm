@@ -152,11 +152,14 @@ direct Anthropic credentials.
 
 ## `POST /webhooks/e2b`
 
-Records sandbox lifecycle notifications. Set `SANDSTORM_WEBHOOK_SECRET`
+Records [E2B sandbox lifecycle notifications](https://docs.e2b.dev/sandbox/lifecycle-events-webhooks).
+Set `SANDSTORM_WEBHOOK_SECRET`
 or use [automatic registration](configuration.md#webhooks). When a secret
 is set, the handler verifies the `e2b-signature` header and returns HTTP
 401 for a bad signature. Without a secret the endpoint accepts unsigned
-requests.
+requests. Invalid JSON or a missing event type or sandbox ID returns HTTP 400.
+Run `ds webhook test http://127.0.0.1:8000/webhooks/e2b` with the same secret
+as the server to send a local test event. This does not start a sandbox.
 
 ## Event endpoints
 
