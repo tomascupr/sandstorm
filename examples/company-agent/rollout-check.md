@@ -1,13 +1,12 @@
 # North depot lockers | Progress check
 
-**Get Support's sign-off before launch.** Jo reported that all 20 test scans
-passed. The decision requires both a passing test and Support approval.
-I found no approval in the thread.
+**Get Support's sign-off before launch.** [Jo reported](../../docs/company-brain.md#the-scanner-update)
+that all 20 test scans passed. The [launch decision](../../docs/company-brain.md#the-launch-decision)
+requires both a passing test and Support approval. I found no approval in the thread.
 
 ## Agreed scope
 
 Pilot pickup lockers at North depot with 20 customers on 18 May 2027.
-[Read the launch decision](../../docs/company-brain.md#the-launch-decision)
 
 ## Work and approvals
 

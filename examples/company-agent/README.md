@@ -31,15 +31,41 @@ inference, sandbox creation and delivery. Keep `--dry-run` for an offline previe
 
 ## Try it in a Slack test channel
 
-Live runs use your model provider and E2B account. Follow the [Slack setup guide](../../docs/slack.md)
-from this directory. Use a test app and invite it to the channel. The [configuration](sandstorm.json)
-enables only the Skill, Read and Write tools. It has no integrations for changing external systems.
+The clipboard reaction belongs to **this project**. The general assistant
+starter has no reaction configured. From the repository root, copy the example
+into a new directory and keep this shell open.
 
-1. Replace `CEXAMPLE01` in both JSON files with the test channel ID. Keep the channel list
-   populated so the reaction works only where you expect it. Start with `ds slack start`.
-2. Post the [decision text](../../docs/company-brain.md#the-launch-decision) as a new message.
-   React to it with `:clipboard:` or reply in its
-   thread with **@Sandstorm Thread only: Draft a rollout plan file from the decision above.**
+```bash
+uv sync --locked --extra slack --inexact
+source .venv/bin/activate
+mkdir locker-pilot &&
+  cp -R examples/company-agent/skills examples/company-agent/*.json locker-pilot/ &&
+  cd locker-pilot
+```
+
+In `locker-pilot`, replace `CEXAMPLE01` in both JSON files with your test channel
+ID. Keep the channel list populated so the reaction works only where you expect it.
+The [configuration](sandstorm.json) enables only Skill, Read and Write.
+
+Set `E2B_API_KEY` and your [model credentials](../../docs/multi-llm.md) in this
+project's private `.env` or your shell. Live tasks can incur charges. Review the
+[Slack permissions](../../docs/slack.md#install-a-test-app) and tell members that
+the default app learns from internal public channels it joins. Run the following
+in `locker-pilot`. Choose **No** when setup offers to start immediately.
+
+```bash
+ds trigger test rollout --dry-run --fixture decision.json
+ds slack manifest
+ds slack setup
+ds slack verify
+ds slack start
+```
+
+Keep the process running. In your test channel, invite **@Sandstorm**.
+
+1. Post the [decision text](../../docs/company-brain.md#the-launch-decision) as a new message.
+2. React with 📋 (`:clipboard:`) or reply in its thread with
+   **@Sandstorm Thread only: Draft a rollout plan file from the decision above.**
    Either route requests a file visible in the thread. Use one route per draft.
 3. Expect a Markdown plan with Jo's deadline, both launch conditions and the source.
    Eli's availability is a suggestion. The team has yet to confirm coverage.
