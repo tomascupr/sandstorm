@@ -18,9 +18,11 @@ export interface QueryRequest {
   extra_skills?: Record<string, string> | null;
   team_id?: string | null;
   user_id?: string | null;
+  channel_id?: string | null;
   remember?: string | null;
   resume?: string | null;
   fork_session?: boolean | null;
+  include_partial_messages?: boolean;
   max_budget_usd?: number | null;
   output_format?: Record<string, unknown> | null;
 }
@@ -48,9 +50,12 @@ export interface Run {
   config_snapshot: Record<string, unknown> | null;
 }
 
-/** SSE events emitted by the /query stream. Each `data` field is one JSON line
- *  from the Agent SDK runner — opaque to the client library; users parse the
- *  inner JSON themselves. */
+export interface CancelResponse {
+  status: "cancelling";
+  run_id: string;
+}
+
+/** SSE events emitted by the /query stream. */
 export interface SSEEvent {
   /** Parsed from `data:` — the raw JSON string from the runner. */
   data: string;

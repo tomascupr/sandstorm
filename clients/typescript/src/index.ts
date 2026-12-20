@@ -1,6 +1,5 @@
 /**
- * Repo-local TypeScript client source for Sandstorm. Stream agent runs over SSE, manage
- * memory via slash-command-equivalent endpoints, replay past runs.
+ * Stream Sandstorm runs over SSE, list recent runs, and request cancellation.
  *
  * Example:
  *   const client = new SandstormClient({ baseUrl: "http://localhost:8000" });
@@ -10,6 +9,7 @@
  */
 
 import type {
+  CancelResponse,
   ClientOptions,
   HealthResponse,
   QueryRequest,
@@ -17,7 +17,7 @@ import type {
   SSEEvent,
 } from "./types.js";
 
-export * from "./types.js";
+export type * from "./types.js";
 
 export class SandstormClient {
   readonly baseUrl: string;
@@ -28,9 +28,9 @@ export class SandstormClient {
     if (!options.baseUrl) {
       throw new Error("SandstormClient: baseUrl is required");
     }
-    this.baseUrl = options.baseUrl.replace(/\/$/, "");
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.fetchImpl = options.fetch ?? globalThis.fetch?.bind(globalThis);
     if (!this.fetchImpl) {
       throw new Error(
         "SandstormClient: no fetch available — pass options.fetch or upgrade to Node 18+",
@@ -38,21 +38,34 @@ export class SandstormClient {
     }
   }
 
-  /** Stream an agent run as Server-Sent Events. */
-  async *query(request: QueryRequest): AsyncIterable<SSEEvent> {
-    const resp = await this.fetchImpl(`${this.baseUrl}/query`, {
+  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (this.apiKey && path !== "/health") {
+      headers.set("Authorization", `Bearer ${this.apiKey}`);
+    }
+    const resp = await this.fetchImpl(this.baseUrl + path, { ...init, headers });
+    if (!resp.ok) {
+      // Validation errors can echo the original prompt, file data and provider keys.
+      await resp.body?.cancel().catch(() => {});
+      throw new Error(`${init.method ?? "GET"} ${path} failed: ${resp.status} ${resp.statusText}`);
+    }
+    return resp;
+  }
+
+  /** Stream a run. Aborting fetch is separate from requesting server-side cancellation. */
+  async *query(
+    request: QueryRequest,
+    options: { signal?: AbortSignal } = {},
+  ): AsyncIterable<SSEEvent> {
+    const resp = await this.request("/query", {
       method: "POST",
+      signal: options.signal,
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
-        ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
       },
       body: JSON.stringify(request),
     });
-    if (!resp.ok) {
-      const body = await resp.text().catch(() => "");
-      throw new Error(`POST /query failed: ${resp.status} ${resp.statusText} — ${body}`);
-    }
     if (!resp.body) {
       throw new Error("POST /query returned no body");
     }
@@ -60,10 +73,7 @@ export class SandstormClient {
   }
 
   async health(): Promise<HealthResponse> {
-    const resp = await this.fetchImpl(`${this.baseUrl}/health`);
-    if (!resp.ok) {
-      throw new Error(`GET /health failed: ${resp.status} ${resp.statusText}`);
-    }
+    const resp = await this.request("/health");
     return (await resp.json()) as HealthResponse;
   }
 
@@ -73,65 +83,75 @@ export class SandstormClient {
         `listRuns: limit must be an integer between 1 and 1000 (got ${limit})`,
       );
     }
-    const resp = await this.fetchImpl(
-      `${this.baseUrl}/runs?limit=${encodeURIComponent(limit)}`,
-      {
-        headers: this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {},
-      },
-    );
-    if (!resp.ok) {
-      throw new Error(`GET /runs failed: ${resp.status} ${resp.statusText}`);
-    }
+    const resp = await this.request(`/runs?limit=${limit}`);
     return (await resp.json()) as Run[];
+  }
+
+  async cancelRun(runId: string): Promise<CancelResponse> {
+    if (!runId || runId === "." || runId === "..") {
+      throw new Error("cancelRun: runId is required");
+    }
+    const path = `/runs/${encodeURIComponent(runId)}/cancel`;
+    const resp = await this.request(path, { method: "POST" });
+    return (await resp.json()) as CancelResponse;
   }
 }
 
 /** Parse an SSE response body into typed events. */
 async function* parseSSEStream(body: ReadableStream<Uint8Array>): AsyncIterable<SSEEvent> {
-  // Guard against a misbehaving server / proxy that strips the "\n\n" event
-  // terminator; without a ceiling `buffer` would grow until the client OOMs.
-  const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
-  const reader = body.getReader();
+  // Scan bytes for CR, LF and CRLF. Count each event separately, even when
+  // one network chunk contains many events. UTF-8 continuation bytes cannot
+  // be mistaken for line breaks.
+  // Sandstorm can emit one 25 MiB artifact as 33⅓ MiB of base64 plus JSON.
+  const MAX_BUFFER_BYTES = 34 * 1024 * 1024;
   const decoder = new TextDecoder();
   let buffer = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      if (buffer.length > MAX_BUFFER_BYTES) {
+  let eventBytes = 0;
+  let atLineStart = true;
+  let afterCR = false;
+  // Breaking out of async iteration also cancels the underlying fetch body.
+  for await (const chunk of body) {
+    let start = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const byte = chunk[i];
+      if (afterCR && byte === 10 && eventBytes === 0) {
+        // The last event ended with CRLF, possibly across chunks.
+        start = i + 1;
+        afterCR = false;
+        continue;
+      }
+      if (++eventBytes > MAX_BUFFER_BYTES) {
         throw new Error(
           `Sandstorm SSE: event exceeds ${MAX_BUFFER_BYTES} bytes without a terminator`,
         );
       }
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
-        const rawEvent = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const parsed = parseSSEEvent(rawEvent);
+      const newline = byte === 10 || byte === 13;
+      if (newline && atLineStart && !(afterCR && byte === 10)) {
+        buffer += decoder.decode(chunk.subarray(start, i), { stream: true });
+        const parsed = parseSSEEvent(buffer);
         if (parsed) yield parsed;
-        boundary = buffer.indexOf("\n\n");
+        start = i + 1;
+        buffer = "";
+        eventBytes = 0;
       }
+      atLineStart = newline;
+      afterCR = byte === 13;
     }
-  } finally {
-    reader.releaseLock();
+    buffer += decoder.decode(chunk.subarray(start), { stream: true });
   }
 }
 
 function parseSSEEvent(raw: string): SSEEvent | null {
-  const lines = raw.split(/\r?\n/);
+  const lines = raw.split(/\r\n?|\n/);
   const dataLines: string[] = [];
   let event: string | undefined;
   for (const line of lines) {
     if (!line || line.startsWith(":")) continue; // comments / keepalives
-    if (line.startsWith("data:")) {
-      // Per SSE spec: strip a single leading space after the colon; multiple
-      // data lines are joined with "\n" to reconstruct multi-line payloads.
-      const raw = line.slice(5);
-      dataLines.push(raw.startsWith(" ") ? raw.slice(1) : raw);
-    } else if (line.startsWith("event:")) {
-      event = line.slice(6).trim();
-    }
+    const colon = line.indexOf(":");
+    const field = colon < 0 ? line : line.slice(0, colon);
+    const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+    if (field === "data") dataLines.push(value);
+    if (field === "event") event = value || undefined;
   }
   if (dataLines.length === 0) return null;
   const data = dataLines.join("\n");

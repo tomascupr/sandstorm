@@ -2,10 +2,10 @@
  * Minimal CLI example. Run against a local `ds serve`:
  *
  *   ds serve                           # in one terminal
- *   npm install
- *   npm exec -- tsx examples/chat.ts "your prompt here"
+ *   pnpm install --frozen-lockfile
+ *   node examples/chat.ts "your prompt here"
  */
-import { SandstormClient } from "../src/index.js";
+import { SandstormClient } from "../src/index.ts";
 
 async function main() {
   const prompt = process.argv.slice(2).join(" ") || "Say hello";
@@ -14,12 +14,14 @@ async function main() {
     apiKey: process.env.SANDSTORM_API_KEY,
   });
 
-  for await (const event of client.query({ prompt })) {
+  let receivedResult = false;
+  for await (const event of client.query({ prompt, output_format: {} })) {
     if (!event.json || typeof event.json !== "object") continue;
     const msg = event.json as {
       type?: string;
       message?: { content?: Array<{ type: string; text?: string }> };
       subtype?: string;
+      is_error?: boolean;
       error?: string;
     };
     if (msg.type === "assistant") {
@@ -29,15 +31,20 @@ async function main() {
         }
       }
     } else if (msg.type === "error") {
-      process.stderr.write(`\nError: ${msg.error}\n`);
-      process.exit(1);
+      throw new Error(msg.error ?? "Agent run failed");
     } else if (msg.type === "result") {
-      process.stdout.write(`\n\n--- Result: ${msg.subtype} ---\n`);
+      receivedResult = true;
+      const subtype = msg.subtype ?? "success";
+      if (msg.is_error || !["success", "end_turn"].includes(subtype)) {
+        throw new Error(msg.is_error && subtype === "success" ? "Agent run failed" : subtype);
+      }
+      process.stdout.write(`\n\n--- Result: ${subtype} ---\n`);
     }
   }
+  if (!receivedResult) throw new Error("Agent stopped without a result");
 }
 
 main().catch((err) => {
   console.error(err);
-  process.exit(1);
+  process.exitCode = 1;
 });
