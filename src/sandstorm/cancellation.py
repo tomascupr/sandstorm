@@ -17,12 +17,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TypeVar
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # Module-level registry. Keys are run_ids; values are asyncio.Events that,
 # when set, signal the streaming generator to break.
 _active_runs: dict[str, asyncio.Event] = {}
+
+
+async def wait_unless_cancelled(work: asyncio.Future[_T], signal: asyncio.Event) -> _T | None:
+    """Own and drain both waiters. Stop takes priority even if work just finished."""
+    stopped = asyncio.create_task(signal.wait())
+    try:
+        if not signal.is_set():
+            await asyncio.wait((work, stopped), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopped.cancel()
+        work.cancel()
+        await asyncio.gather(stopped, work, return_exceptions=True)
+    return None if signal.is_set() else work.result()
 
 
 def register_run(run_id: str) -> asyncio.Event:

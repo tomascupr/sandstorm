@@ -128,7 +128,6 @@ class SlackApprovals:
                 ("decline", "Decline", "danger"),
             )
         ]
-        stopped = asyncio.create_task(signal.wait())
         delivered = False
         try:
             async with asyncio.timeout(_TIMEOUT):
@@ -144,8 +143,7 @@ class SlackApprovals:
                 delivered = True
                 if not signal.is_set() and not decision.done():
                     await _status(client, channel, thread_ts, "suspended")
-                await asyncio.wait((decision, stopped), return_when=asyncio.FIRST_COMPLETED)
-                return not signal.is_set() and decision.result()
+                return await cancellation.wait_unless_cancelled(decision, signal) is True
         except TimeoutError:
             return False
         except Exception:
@@ -154,8 +152,6 @@ class SlackApprovals:
         finally:
             self.pending.pop(key, None)
             decision.cancel()
-            stopped.cancel()
-            await asyncio.gather(stopped, return_exceptions=True)
             if (
                 delivered
                 and not signal.is_set()

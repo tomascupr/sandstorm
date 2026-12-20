@@ -326,18 +326,12 @@ class SlackAgent:
                     return (request, binary), sources
 
                 work = asyncio.create_task(prepare_turn())
-                stopped = asyncio.create_task(cancelled.wait())
-                try:
-                    await asyncio.wait((work, stopped), return_when=asyncio.FIRST_COMPLETED)
-                    if cancelled.is_set():
-                        return
-                    (request, binary), sources = work.result()
-                    if sources is None:
-                        return
-                finally:
-                    stopped.cancel()
-                    work.cancel()
-                    await asyncio.gather(stopped, work, return_exceptions=True)
+                prepared = await cancellation.wait_unless_cancelled(work, cancelled)
+                if prepared is None:
+                    return
+                (request, binary), sources = prepared
+                if sources is None:
+                    return
                 # Resolve BOTH IDs inside the lock. A queued reply must see its predecessor.
                 prior = run_store.find_thread_session(tenant, channel, thread_ts)
                 if prior and (

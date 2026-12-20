@@ -11,7 +11,37 @@ from sandstorm.cancellation import (
     register_run,
     request_cancellation,
     unregister_run,
+    wait_unless_cancelled,
 )
+
+
+def test_stop_wins_a_simultaneous_result_and_drains_preparation():
+    async def run():
+        signal = asyncio.Event()
+        already_finished = asyncio.get_running_loop().create_future()
+        already_finished.set_result(True)
+        signal.set()
+        assert await wait_unless_cancelled(already_finished, signal) is None
+
+        signal.clear()
+        started = asyncio.Event()
+        cleaned_up = asyncio.Event()
+
+        async def prepare():
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaned_up.set()
+
+        work = asyncio.create_task(prepare())
+        waiter = asyncio.create_task(wait_unless_cancelled(work, signal))
+        await started.wait()
+        signal.set()
+        assert await asyncio.wait_for(waiter, timeout=1) is None
+        assert work.cancelled() and cleaned_up.is_set()
+
+    asyncio.run(run())
 
 
 class TestRegistry:
