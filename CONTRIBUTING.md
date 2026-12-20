@@ -1,117 +1,91 @@
 # Contributing to Sandstorm
 
-Thanks for your interest in contributing! This guide covers everything you need to get started.
+## Set up the checkout
 
-## Prerequisites
-
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/) (package manager)
-- [E2B](https://e2b.dev) API key (for integration tests)
-- [Anthropic](https://console.anthropic.com) API key (for integration tests)
-
-## Dev Setup
+Use Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and Node 24.
+Run these commands from the repository root. The test suite uses local
+fixtures and service doubles. You can start without API keys or a Slack
+workspace.
 
 ```bash
-git clone https://github.com/tomascupr/sandstorm.git
-cd sandstorm
-uv sync --extra dev
+uv sync --locked --all-extras
+uv run --no-sync ds demo
+uv run --no-sync ds demo --prompt
 ```
 
-Copy `.env.example` to `.env` (if available) or create one with your API keys:
+The demo uses the [rollout example](examples/company-agent/README.md).
+Keep its two bundled JSON files fictional. For live experiments, use a
+separate [project directory](docs/getting-started.md) and keep `.env`,
+run history and private examples out of commits.
+
+`--no-sync` keeps the environment you just installed. After pulling
+dependency changes, repeat the locked sync. For a smaller environment,
+`uv sync --locked --extra dev` installs the development tools. Include
+each optional extra you want to keep on the same command. Some tests
+skip when their integration is absent.
+
+Optional hooks run Ruff fixes and formatting on staged Python files.
+Install them with `uv run --no-sync pre-commit install`.
+
+## Check a change
+
+Start with the tests closest to the behavior you changed. For example,
+`uv run --no-sync pytest -q tests/test_cli_demo.py tests/test_cli_files.py`
+checks the first-run demo and file delivery without creating a sandbox.
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-...
-E2B_API_KEY=e2b_...
+uv run --no-sync ruff check src/ tests/ build_template.py scripts/check_dashboard.py
+uv run --no-sync ruff format --check src/ tests/ build_template.py scripts/check_dashboard.py
+uv run --no-sync pyright src/sandstorm/
+uv run --no-sync pytest -ra tests/
+uv build --no-sources
 ```
 
-### Pre-commit Hooks
+[CI](.github/workflows/ci.yml) tests all extras on Python 3.11 through
+3.15 and runs lint, formatting, type checks and the browser test on 3.14.
+A separate 3.11 job tests the core setup, builds the source distribution
+and wheel, then checks the installed wheel and its packaged assets.
+Container checks cover Compose configurations, startup, health and
+writable storage as a non-root user.
 
-We use [pre-commit](https://pre-commit.com) to enforce code quality on every commit:
+### Dashboard
+
+With Chrome installed, run the same browser check as CI.
 
 ```bash
-uv run pre-commit install
+uv run --no-sync --with playwright==1.66.1 python scripts/check_dashboard.py
 ```
 
-This runs ruff lint and format checks automatically before each commit.
+The script uses a temporary project and routes browser requests to a
+local test app. It exercises unlocking, filtering, details, cancellation
+and mobile layout. Append an output directory to save screenshots.
+Set `BROWSER_CHANNEL=chromium` if you have Playwright's Chromium installed.
 
-If you're changing optional integrations, install the matching extras as well:
+### TypeScript client
+
+Use Node 24 and the pnpm version pinned in
+[package.json](clients/typescript/package.json). The client is private
+to this repository. Run the checks from its directory.
 
 ```bash
-uv sync --extra dev --extra client      # Python client / SSE helpers
-uv sync --extra dev --extra slack       # Slack bot
-uv sync --extra dev --extra telemetry   # OpenTelemetry
+cd clients/typescript
+pnpm install --frozen-lockfile
+pnpm check
 ```
 
-## Code Quality
+This type-checks the source, builds ESM and CommonJS with declarations,
+then runs the stream and client tests.
 
-All checks must pass before a PR can be merged:
+## Submit a pull request
 
-```bash
-ruff check src/ tests/              # Lint
-ruff format --check src/ tests/     # Format check
-uv build                            # Wheel + sdist build
-uv run pyright src/sandstorm/       # Type check
-uv run pytest tests/                # Tests
-```
+Create a focused branch from `main`. Keep commits scoped to one change
+and use [Conventional Commits](https://www.conventionalcommits.org/),
+for example `fix(cli): preserve generated reports`. Explain the problem,
+the change and how you tested it. Link relevant issues and include a
+screenshot or sample output for visible changes. Flag any skipped checks,
+credential changes or migration steps.
 
-To auto-fix lint and formatting issues:
-
-```bash
-ruff check --fix src/ tests/
-ruff format src/ tests/
-```
-
-## Commit Conventions
-
-We use [Conventional Commits](https://www.conventionalcommits.org):
-
-- `feat:` — new feature
-- `fix:` — bug fix
-- `docs:` — documentation only
-- `refactor:` — code change that neither fixes a bug nor adds a feature
-- `test:` — adding or updating tests
-- `chore:` — maintenance tasks (CI, deps, config)
-
-Examples:
-
-```
-feat: add webhook retry logic
-fix: handle empty sandbox response
-docs: update OpenRouter configuration guide
-```
-
-## Pull Request Process
-
-1. Fork the repo and create a branch from `main`
-2. Make your changes — keep PRs focused on a single concern
-3. Ensure all checks pass (`ruff check`, `ruff format --check`, `uv build`, `uv run pyright`, `pytest`)
-4. Write a clear PR description explaining _what_ and _why_
-5. Link related issues with `Fixes #123` or `Closes #123`
-
-## Project Structure
-
-```
-src/sandstorm/
-├── main.py          # FastAPI app, routes, lifespan
-├── sandbox.py       # E2B sandbox lifecycle
-├── config.py        # sandstorm.json loading and validation
-├── files.py         # File upload/extraction utilities
-├── models.py        # Pydantic request models
-├── cli.py           # Click CLI (ds command)
-├── client.py        # Python client SDK
-├── e2b_api.py       # E2B webhook API client
-├── slack.py         # Slack bot logic
-├── slack_routes.py  # Slack FastAPI router
-├── runner.mjs       # Agent runner (runs inside sandbox)
-└── auth.py          # API token authentication
-```
-
-## Running the Server
-
-```bash
-ds serve --reload    # Start dev server with auto-reload
-```
-
-## Questions?
-
-Open a [discussion](https://github.com/tomascupr/sandstorm/discussions) or file an [issue](https://github.com/tomascupr/sandstorm/issues).
+For design questions, open a
+[discussion](https://github.com/tomascupr/sandstorm/discussions).
+For bugs, include a minimal reproduction in an
+[issue](https://github.com/tomascupr/sandstorm/issues).

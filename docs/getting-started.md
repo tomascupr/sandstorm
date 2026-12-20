@@ -1,162 +1,136 @@
 # Getting started
 
-Sandstorm gives you a fast path from install to a runnable agent project.
+## Try a decision from Slack
 
-## Quick start
+Start at the root of this checkout with Python 3.11 or newer and
+[uv](https://docs.astral.sh/uv/). The first sync installs the CLI and
+Slack dependencies. The demo then runs offline without credentials.
 
 ```bash
-pip install duvo-sandstorm
+uv sync --locked --extra slack
+source .venv/bin/activate
+ds demo
+ds demo --prompt
+```
+
+A fictional team is piloting pickup lockers. The demo shows the topics
+Sandstorm identifies locally and what a clipboard reaction would request.
+`--prompt` prints the exact request with the message quoted as evidence.
+Neither command connects to Slack, calls a model or creates a sandbox.
+See the [company agent example](../examples/company-agent/README.md) to
+try the same workflow in a test channel.
+
+Keep this shell active when you change directories. You can omit
+`--extra slack` for CLI use alone. To add the [Python client](client.md)
+later, run `uv sync --locked --extra slack --extra client` at the checkout
+root. Include every extra you want to keep on each sync. Use
+`uv run --no-sync ds demo` at the root if you prefer to skip activation.
+
+## Start a project
+
+From a directory where you want to create a project, run `ds init`.
+Accept the default starter for the commands below.
+
+```bash
 ds init
 cd general-assistant
-ds add linear
-ds "Compare Notion, Coda, and Slite for async product teams"
+ds doctor
 ```
 
-## Install extras
+The wizard creates `sandstorm.json`, a README and `.env.example`. It
+prompts privately for missing settings. Press Return to finish without
+saving credentials. For live runs you need `E2B_API_KEY` and a model
+provider. The default uses `ANTHROPIC_API_KEY`. For other providers,
+follow the [provider guide](multi-llm.md).
 
-Use the base package for the CLI and server:
+Set credentials in your shell or in the new project's private `.env`.
+Exported values take precedence. Sandstorm leaves the parent directory's
+`.env` behind. Keep credentials out of version control.
+
+`ds doctor` checks the configuration and contacts configured services.
+`ds doctor --deep` also creates a temporary sandbox and uses E2B credits.
+For scripted setup, `ds init --list` shows the catalog and
+`ds init research-brief my-brief` creates a named project without prompts.
+Use `--force` only if you intend to replace existing starter files.
+
+## Run a task and keep the result
+
+**Live tasks can incur sandbox and model charges.** Check command names
+with `ds --help` first. Sandstorm treats an unrecognized command name as
+a prompt. From the new project, try a small text file.
 
 ```bash
-pip install duvo-sandstorm
+printf '%s\n' 'Jo owns the scanner test. Support approval is still open.' > pilot-notes.txt
+ds "Read pilot-notes.txt and write a launch checklist in rollout.md" \
+  -f pilot-notes.txt --output-dir results
 ```
 
-Add extras only for the surfaces you need:
+`ds "…"`, `ds query "…"` and `ds run "…"` run the same one-off task.
+Repeat `-f` for up to 20 UTF-8 files totaling 10 MB. The JSON API also
+takes text inputs. Attach PDFs, spreadsheets and other binary files in
+[Slack](slack.md).
+
+`--output-dir` saves returned files after a successful run. Check the
+reported paths. If a target already exists, choose another directory.
+Without the option, the CLI leaves no local copies. Use `--json-output`
+for raw events, including any returned files.
+
+## Connect a Slack test workspace
+
+From the same project, review the manifest before creating a test app.
 
 ```bash
-pip install "duvo-sandstorm[client]"      # Async Python client
-pip install "duvo-sandstorm[slack]"       # Slack bot support
-pip install "duvo-sandstorm[telemetry]"   # OpenTelemetry integration
+ds slack manifest
+ds slack setup
 ```
 
-The guided `ds init` flow scaffolds:
+The default app learns from eligible messages in internal public channels
+it joins. Let teammates know before inviting it. Add `--no-brain` to both
+commands to skip automatic learning, or `--no-search` to omit public
+workspace search. Both options can be combined.
 
-- `sandstorm.json`
-- `README.md`
-- `.env.example`
-- starter-specific assets such as `.claude/skills/...` when needed
-
-If `ANTHROPIC_API_KEY` or `E2B_API_KEY` are missing, the guided flow prompts for them and writes
-`.env` so the starter runs immediately.
-
-## Prerequisites
-
-- Python 3.11+
-- An [E2B](https://e2b.dev) API key for the default sandbox runtime
-- An [Anthropic](https://console.anthropic.com) API key, or an alternate provider configured through [OpenRouter](openrouter.md) or the provider env vars in [configuration](configuration.md)
-- `uv` only if you want a source checkout workflow
-
-## Starter commands
+The wizard opens Slack's setup page and saves tokens in `.env`. Choose
+**No** when asked to start immediately so you can check permissions first.
 
 ```bash
-ds init
-ds init --list
-ds init research-brief
-ds init security-audit my-audit
-ds init support-triage --force
+ds slack verify
+ds slack start
 ```
 
-Behavior:
+Invite the app to a test channel, attach your notes and ask
+`@Sandstorm Draft a launch checklist from this file.` Use `/brain` to
+inspect, correct or forget learned knowledge. See [Slack setup](slack.md)
+for tool approvals, HTTP delivery and troubleshooting.
 
-- `ds init` opens the guided flow
-- `ds init <starter>` scaffolds into `./<starter-slug>`
-- `ds init <starter> <directory>` scaffolds directly into the provided directory
-- `--force` overwrites starter-managed files in an existing destination
+## Add tools or run a server
 
-## Add a bundled toolpack
+`ds add --list` shows bundled integrations. For example, `ds add linear`
+updates the current project and prompts for missing credentials.
+[Custom MCP servers](custom-mcps.md) preserve existing tool permissions.
+If the CLI reports disabled tools, add the specific names you intend to
+permit to `allowed_tools` in `sandstorm.json`.
 
-Install bundled MCP integrations into the current project:
+To use the API locally, start the server from the project directory.
 
 ```bash
-ds add --list              # Show all available toolpacks
-ds add linear              # Issue tracking via Linear
-ds add notion              # Knowledge base via Notion
-ds add firecrawl           # Web scraping via Firecrawl
-ds add exa                 # AI-powered search via Exa
-ds add github              # GitHub repos, issues, and PRs
+ds serve --host 127.0.0.1
 ```
 
-Each command updates the current project's `sandstorm.json`, prompts for the required API key when
-needed, writes it to `.env`, and adds a placeholder to `.env.example`.
+Open [the dashboard](http://127.0.0.1:8000/) to inspect server run history.
+One-off CLI queries run independently. Set `SANDSTORM_API_KEY` to a
+secret of at least 32 characters before exposing the API. Anyone with
+that key can see shared history and run tasks. See the [API guide](api.md)
+and [deployment guide](deployment.md).
 
-Behavior:
+## Upgrading an existing project
 
-- `ds add --list` shows bundled toolpacks plus whether each one is installed, not installed, or customized
-- `ds add <toolpack>` updates `sandstorm.json`, `.env`, and `.env.example` for the current project
-- If the project already defines a different MCP server block for that toolpack, the command stops
-- `ds add <toolpack> --force` replaces that toolpack's MCP server config and keeps other servers untouched
-
-## Run one-off queries
-
-The default CLI command is `query`, so you can pass a prompt directly:
-
-```bash
-ds "Compare Vercel, Netlify, and Cloudflare Pages for a startup team"
-ds "Create a content brief for AI support automation" --model opus
-ds query "Summarize this PDF and list the key risks"
-```
-
-## Upload files
-
-Use `-f` / `--file` to send local text files into the sandbox:
-
-```bash
-ds "Analyze this CSV and find outliers" -f data.csv
-ds "Compare these configs" -f prod.json -f staging.json
-ds "Summarize this transcript" -f notes.txt
-```
-
-Files are uploaded to `/home/user/{filename}` before the agent starts. The CLI accepts text files.
-For binary uploads such as PDFs, DOCX, images, audio, or video, use the [API](api.md) or [Slack](slack.md).
-
-## Start the server
-
-```bash
-ds serve
-ds serve --port 3000
-ds serve --reload
-```
-
-The server exposes:
-
-- `POST /query` for streaming agent execution
-- `GET /runs` for recent run history
-- `GET /health` for liveness and optional deep checks
-- `GET /` for the built-in dashboard
-
-## Dashboard
-
-Start the server and open `http://localhost:8000/` to inspect recent runs:
-
-```bash
-ds serve
-open http://localhost:8000
-```
-
-The dashboard shows status, model, cost, turns, and duration for runs handled by that process.
-History is stored in `.sandstorm/runs.jsonl` and survives server restarts on the same machine.
-When `SANDSTORM_API_KEY` is set, `/runs` requires a bearer token and the built-in dashboard shows
-an auth-required message instead of run data.
-
-## Python client
-
-If you want to call Sandstorm from your own application, install the `client` extra and use the
-[Python client guide](client.md).
-
-## Source install
-
-```bash
-git clone https://github.com/tomascupr/sandstorm.git
-cd sandstorm
-uv sync --extra dev
-ds init
-```
-
-## Runtime model
-
-Each request follows the same basic path:
-
-1. Sandstorm creates a fresh sandbox with the configured runtime, E2B by default.
-2. It uploads your config, prompt, and any files.
-3. The Claude Agent SDK runs inside the sandbox with the configured tools.
-4. Sandstorm streams events back over CLI, API, or Slack.
-5. The sandbox is destroyed when the task finishes.
+- Update the checkout and repeat the locked sync with your extras.
+  `ds upgrade` targets an installed PyPI package.
+- Test the new Slack manifest in a separate app first. Slack's
+  [migration to agent messaging](https://docs.slack.dev/ai/migrating-to-agent-messaging/)
+  is one-way. Reinstall after scope changes and run `ds slack verify`.
+- [Custom gateways](multi-llm.md#custom-gateway) need a dedicated
+  `ANTHROPIC_AUTH_TOKEN` and support for Anthropic Messages.
+- The runtime refreshes its SDK automatically. To add the new document
+  tools to an existing sandbox image, [rebuild the E2B template](configuration.md#runtime-provider).
+  A template build uses E2B credits.
