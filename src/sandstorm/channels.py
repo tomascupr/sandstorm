@@ -10,13 +10,31 @@ project-level sandstorm.json defaults.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
+from functools import lru_cache
+from importlib.resources import files
+
+from .starter_catalog import resolve_starter
 
 logger = logging.getLogger(__name__)
 
 # Keys a channel overlay can set. Anything else is ignored at validation time.
 _CHANNEL_OVERLAY_KEYS = frozenset({"starter", "model", "allowed_tools"})
+
+
+@lru_cache(maxsize=32)
+def channel_starter(name: str) -> dict:
+    """Load a trusted bundled profile. Never load a server or credential from a starter."""
+    slug = resolve_starter(name).slug
+    data = files("sandstorm.starters").joinpath(slug, "sandstorm.json")
+    config = json.loads(data.read_text(encoding="utf-8"))
+    return {
+        key: config[key]
+        for key in ("system_prompt", "model", "max_turns", "allowed_tools")
+        if key in config
+    }
 
 
 def resolve_channel_config(

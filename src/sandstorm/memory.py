@@ -248,6 +248,8 @@ class MemoryStore:
         team_id: str | None,
         user_id: str | None,
         channel_id: str | None = None,
+        *,
+        scopes: frozenset[str] | None = None,
     ) -> str:
         """Format memories as a bullet list suitable for prepending to system_prompt_append.
 
@@ -256,6 +258,8 @@ class MemoryStore:
         specific context is closest to the prompt.
         """
         memories = self.list(team_id, user_id, channel_id=channel_id)  # combined view
+        if scopes is not None:
+            memories = [memory for memory in memories if memory.scope in scopes]
         if not memories:
             return ""
         bullets = "\n".join(f"- {m.text}" for m in memories)

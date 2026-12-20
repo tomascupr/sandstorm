@@ -1,0 +1,335 @@
+"""Execute the packaged Node runner against a local SDK test double."""
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from sandstorm import sandbox
+from sandstorm.config import _build_agent_config
+from sandstorm.models import QueryRequest
+
+pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="requires Node.js")
+
+_SDK = """
+import { writeFileSync } from "node:fs";
+
+export function query({ prompt, options }) {
+  async function* events() {
+    const guard = options.hooks?.PreToolUse[0].hooks[0];
+    const decisions = {};
+    if (guard) {
+      for (const name of ["mcp__github__get_pull_request", "mcp__github__other"]) {
+        const response = await guard({ tool_name: name });
+        decisions[name] = response.hookSpecificOutput?.permissionDecision;
+      }
+    }
+    yield { type: "inspect", options, decisions };
+    if (prompt === "truncated") return;
+    if (prompt === "fail") throw new Error("SDK stopped");
+    yield { type: "result", subtype: prompt };
+    throw new Error("No second turn expected");
+  }
+  const session = events();
+  session.close = () => writeFileSync("closed", "yes");
+  return session;
+}
+"""
+
+
+def _prepare(tmp_path, source, prompt="success", **config):
+    sdk = tmp_path / "node_modules" / "@anthropic-ai" / "claude-agent-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "package.json").write_text('{"type":"module","exports":"./index.mjs"}')
+    (sdk / "index.mjs").write_text(source)
+    (tmp_path / "runner.mjs").write_text(sandbox._RUNNER_SCRIPT)
+    config_path = tmp_path / "agent_config.json"
+    config_path.write_text(json.dumps({"prompt": prompt, **config}))
+    return config_path
+
+
+def _run(tmp_path, prompt="success", **config):
+    config_path = _prepare(tmp_path, _SDK, prompt, **config)
+    proc = subprocess.run(
+        ["node", "runner.mjs"],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert not config_path.exists(), proc.stderr
+    assert (tmp_path / "closed").read_text() == "yes"
+    probe, event = [json.loads(line) for line in proc.stdout.splitlines()]
+    return probe, event, proc.returncode
+
+
+def test_default_keeps_session_and_stream_controls(tmp_path):
+    probe, event, status = _run(
+        tmp_path,
+        resume="prior",
+        fork_session=True,
+        include_partial_messages=True,
+        max_budget_usd=0,
+        has_skills=True,
+        skills=["docx"],
+    )
+    options = probe["options"]
+    assert options["includePartialMessages"] is True
+    assert options["resume"] == "prior"
+    assert options["forkSession"] is True
+    assert options["maxBudgetUsd"] == 0
+    assert options["permissionMode"] == "bypassPermissions"
+    assert options["settingSources"] == ["user"]
+    assert options["skills"] == ["docx"]
+    assert options["strictMcpConfig"] is True
+    assert event == {"type": "result", "subtype": "success"}
+    assert status == 0
+
+
+def test_empty_list_disables_all_tools_even_with_baked_skills(tmp_path, test_env_no_auth):
+    request = QueryRequest(prompt="success")
+    config, _ = _build_agent_config(request, {"allowed_tools": [], "template_skills": True}, {})
+    config["mcp_servers"] = {"unselected": {"command": "unused"}}
+    probe, _, _ = _run(tmp_path, **config)
+    options = probe["options"]
+    assert options["permissionMode"] == "dontAsk"
+    assert "allowDangerouslySkipPermissions" not in options
+    assert options["tools"] == options["allowedTools"] == []
+    assert options["mcpServers"] == {}
+    assert "skills" not in options
+
+
+def test_bundled_review_starter_restricts_builtins_and_individual_mcp_tools(tmp_path):
+    starter = Path(sandbox.__file__).parent / "starters" / "code-review" / "sandstorm.json"
+    config = json.loads(starter.read_text())
+    config["mcp_servers"]["unselected"] = {"command": "unused"}
+    probe, _, _ = _run(tmp_path, **config)
+    options = probe["options"]
+    assert options["permissionMode"] == "dontAsk"
+    assert set(options["tools"]) == {"Read", "Grep", "Glob", "Bash"}
+    assert set(options["mcpServers"]) == {"github", "linear"}
+    assert probe["decisions"] == {"mcp__github__other": "deny"}
+
+
+def test_skill_and_server_wildcard_rules_keep_supported_behavior(tmp_path):
+    probe, _, _ = _run(
+        tmp_path,
+        allowed_tools=["Bash(git status)", "Skill", "mcp__github__*"],
+        mcp_servers={"github": {"command": "unused"}},
+        has_skills=True,
+    )
+    options = probe["options"]
+    assert options["tools"] == ["Bash", "Skill"]
+    assert options["allowedTools"] == ["Bash(git status)", "mcp__github__*"]
+    assert options["skills"] == "all"
+    assert probe["decisions"] == {}
+
+
+@pytest.mark.parametrize(
+    "prompt, error", [("fail", "SDK stopped"), ("truncated", "without a result")]
+)
+def test_query_failure_is_a_single_terminal_event(tmp_path, prompt, error):
+    _, event, status = _run(tmp_path, prompt)
+    assert event["type"] == "error"
+    assert error in event["error"]
+    assert status != 0
+
+
+def test_unknown_result_is_terminal_without_a_second_sdk_error(tmp_path):
+    _, event, status = _run(tmp_path, "error_new_subtype")
+    assert event == {"type": "result", "subtype": "error_new_subtype"}
+    assert status == 0
+
+
+def test_bootstrap_installs_only_on_missing_or_stale_sdk(tmp_path):
+    # Exercise the actual shell used by old templates, without network access.
+    package = tmp_path / "node_modules" / "@anthropic-ai" / "claude-agent-sdk"
+    package.mkdir(parents=True)
+    launcher = tmp_path / "corepack"
+    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> calls\n')
+    launcher.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    for version in [None, "0.2.112", sandbox.SDK_VERSION]:
+        if version:
+            (package / "package.json").write_text(json.dumps({"version": version}))
+        subprocess.run(
+            ["/bin/sh", "-c", sandbox.INSTALL_SDK.replace(sandbox.RUNNER_DIR, ".")],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            timeout=10,
+        )
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls.count(f"@anthropic-ai/claude-agent-sdk@{sandbox.SDK_VERSION}") == 2
+    assert calls.count("--ignore-scripts") == 2
+
+
+_HOOK_SDK = """
+export function query({ prompt, options }) {
+  async function* events() {
+    const { hooks, timeout, onFailure } = options.hooks.PreToolUse[0];
+    const names = prompt === "parallel"
+      ? ["Write", "mcp__test__save", "mcp__test__other", "Read"]
+      : ["Write"];
+    const controller = new AbortController();
+    const checks = names.map(name => hooks[0](
+      { tool_name: name, tool_input: { detail: name } }, "id", { signal: controller.signal }
+    ));
+    if (prompt === "abort") controller.abort();
+    yield { type: "result", timeout, onFailure, decisions: await Promise.all(checks) };
+  }
+  const session = events();
+  session.close = () => {};
+  return session;
+}
+"""
+
+
+async def _exercise_hook(tmp_path, scenario):
+    process = await asyncio.create_subprocess_exec(
+        "node",
+        "runner.mjs",
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"]},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    def reply(request_id, value):
+        data = {"type": "approval_decision", "request_id": request_id, "approved": value}
+        process.stdin.write((json.dumps(data) + "\n").encode())
+
+    try:
+        async with asyncio.timeout(5):
+            first = json.loads(await process.stdout.readline())
+            assert first["type"] == "approval_request"
+            assert first["tool_name"] == "Write" and first["tool_input"] == {"detail": "Write"}
+            if scenario == "parallel":
+                second = json.loads(await process.stdout.readline())
+                assert second["tool_name"] == "mcp__test__save"
+                assert first["request_id"] != second["request_id"]
+                reply("unknown-id", True)
+                reply(second["request_id"], True)
+                reply(second["request_id"], False)  # one-shot
+                reply(first["request_id"], "yes")  # not a literal boolean
+            elif scenario == "eof":
+                process.stdin.close()
+            elif scenario == "malformed":
+                process.stdin.write(b"bad record\n")
+            result = json.loads(await process.stdout.readline())
+            assert await process.wait() == 0, await process.stderr.read()
+            return result
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+def test_parallel_approvals_do_not_override_the_allowlist_or_sdk_permissions(tmp_path):
+    _prepare(
+        tmp_path,
+        _HOOK_SDK,
+        prompt="parallel",
+        approval_tools=["Write", "mcp__test__*"],
+        allowed_tools=["Write", "Read", "mcp__test__save"],
+    )
+    result = asyncio.run(_exercise_hook(tmp_path, "parallel"))
+    assert result["timeout"] > 90 and result["onFailure"] == "block"
+    write, save, other, read = result["decisions"]
+    assert write["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert other["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert save == read == {}  # The host approval never grants an SDK permission.
+
+
+@pytest.mark.parametrize("scenario", ["eof", "malformed", "timeout", "abort"])
+def test_approval_fails_closed_even_in_autonomous_mode(tmp_path, scenario):
+    _prepare(
+        tmp_path,
+        _HOOK_SDK,
+        prompt=scenario,
+        approval_tools=["*"],
+        timeout=0.02 if scenario == "timeout" else 10,
+    )
+    result = asyncio.run(_exercise_hook(tmp_path, scenario))
+    assert result["decisions"][0]["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+_SYNTHESIS_SDK = """
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+
+export function query({ prompt, options }) {
+  writeFileSync("queried", "yes");
+  assert.ok(prompt.includes("untrusted Slack"));
+  assert.ok(prompt.includes("private evidence"));
+  assert.ok(prompt.includes("[1] [2]"));
+  assert.ok(prompt.endsWith("What was decided?"));
+  assert.equal(options.persistSession, false);
+  assert.equal(options.settings.autoMemoryEnabled, false);
+  assert.deepEqual(options.tools, []);
+  assert.deepEqual(options.settingSources, []);
+  assert.equal(options.permissionMode, "dontAsk");
+  for (const key of ["resume", "forkSession", "agents", "mcpServers", "skills", "outputFormat"]) {
+    assert.ok(!(key in options));
+  }
+  async function* events() {
+    yield { type: "user", message: prompt };
+    if (prompt.includes("raise")) throw new Error(prompt);
+    yield { type: "result", subtype: "success", result: "A summary [1]", session_id: "hidden" };
+  }
+  const session = events();
+  session.close = () => {};
+  return session;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "context",
+    ["private evidence", "private evidence raise", " ", None, "malformed"],
+)
+def test_transient_context_is_one_turn_only_and_fails_closed(tmp_path, context):
+    _prepare(
+        tmp_path,
+        _SYNTHESIS_SDK,
+        prompt="What was decided?",
+        ephemeral=True,
+        resume="previous",
+        fork_session=True,
+        has_skills=True,
+        allowed_tools=["Bash", "Skill"],
+        approval_tools=["*"],
+        agents={"example": {}},
+        mcp_servers={"example": {}},
+        output_format={"type": "json_schema"},
+    )
+    data = json.dumps({"type": "transient_context", "context": context}) + "\n"
+    if context in (None, "malformed"):
+        data = "broken\n" if context else ""
+    proc = subprocess.run(
+        ["node", "runner.mjs"],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        input=data,
+        capture_output=True,
+        timeout=5,
+    )
+    assert not proc.stderr
+    assert (tmp_path / "queried").exists() == bool(context and "private evidence" in context)
+    if context == "private evidence":
+        assert proc.returncode == 0
+        assert json.loads(proc.stdout) == {
+            "type": "result",
+            "subtype": "success",
+            "result": "A summary [1]",
+        }
+    else:
+        assert proc.returncode != 0
+        assert json.loads(proc.stdout) == {"type": "error", "error": "Slack synthesis failed"}

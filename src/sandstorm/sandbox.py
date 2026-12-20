@@ -5,16 +5,23 @@ import contextlib
 import json
 import logging
 import os
-import posixpath
-import shlex
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from functools import partial
 from importlib.resources import files as pkg_files
 from pathlib import Path
 
-from e2b import AsyncSandbox, NotFoundException
+from e2b import (
+    AsyncCommandHandle,
+    AsyncSandbox,
+    CommandExitException,
+    FileNotFoundException,
+    SandboxException,
+    SandboxNotFoundException,
+    TemplateNotFoundException,
+)
 
-from .cancellation import is_cancelled
+from .cancellation import cancellation_event
 from .config import _PROVIDER_ENV_KEYS, _build_agent_config, load_sandstorm_config
 from .files import (
     _create_extraction_marker,
@@ -24,10 +31,10 @@ from .files import (
     _upload_skills,
 )
 from .models import QueryRequest
+from .outcome import RunOutcome
 from .telemetry import (
     get_tracer,
     record_agent_execution,
-    record_queue_drop,
     record_sandbox_creation,
     sandbox_started,
     sandbox_stopped,
@@ -35,23 +42,41 @@ from .telemetry import (
 
 logger = logging.getLogger(__name__)
 
-# Custom template with Agent SDK pre-installed (built via build_template.py).
-# Falls back to E2B's "claude-code" template + runtime install if custom not found.
-TEMPLATE = os.environ.get("SANDSTORM_TEMPLATE", "work-43ca/sandstorm")
+TEMPLATE = "work-43ca/sandstorm"
 FALLBACK_TEMPLATE = "claude-code"
 
-# Claude Agent SDK version — single source of truth (also imported by build_template.py)
-SDK_VERSION = "0.2.112"
-
-_QUEUE_MAXSIZE = 10_000  # Buffer for sync→async bridge; drops if consumer is slow
-_SDK_INSTALL_TIMEOUT = 120  # Fallback npm install timeout (seconds)
-_RUNNER_TIMEOUT = 1800  # Max agent execution time (30 minutes)
-
-# Path inside the sandbox where GCP credentials are uploaded
-_GCP_CREDENTIALS_SANDBOX_PATH = "/home/user/.config/gcloud/service_account.json"
-
-# Load the runner script that executes inside the sandbox
+# Shared by the template builder and the cold-start / existing sandbox upgrade.
+# Use the last JS line of pnpm for Corepack on Node 24. Newer pnpm releases
+# ship native launchers that older Corepack versions cannot resolve.
+SDK_VERSION = "0.3.353"
+RUNNER_DIR = "/opt/agent-runner"
+PREPARE_RUNNER_DIR = f"install -d -m 700 -o user -g user {RUNNER_DIR}"
+INSTALL_SDK = f"""
+set -eu
+cd {RUNNER_DIR}
+pkg=./node_modules/@anthropic-ai/claude-agent-sdk/package.json
+if [ ! -f "$pkg" ] || [ "$(node -p "require('$pkg').version")" != "{SDK_VERSION}" ]; then
+    test -f package.json || echo '{{"private":true}}' > package.json
+    if command -v corepack >/dev/null; then
+        set -- corepack pnpm@10.34.10
+    else
+        set -- pnpm
+    fi
+    "$@" add --ignore-scripts --save-exact @anthropic-ai/claude-agent-sdk@{SDK_VERSION}
+fi
+""".strip()
+_SDK_INSTALL_TIMEOUT = 120
+_APPROVAL_TIMEOUT = 100
+_QUEUE_MAXSIZE = 256
 _RUNNER_SCRIPT = pkg_files("sandstorm").joinpath("runner.mjs").read_text()
+_RUNNER_COMMAND = (
+    "if [ -x /opt/doc-tools/bin/python ]; then "
+    "export PATH=/opt/doc-tools/bin:$PATH VIRTUAL_ENV=/opt/doc-tools; fi; "
+    f"exec node {RUNNER_DIR}/runner.mjs"
+)
+_GCP_CREDENTIALS_SANDBOX_PATH = "/home/user/.config/gcloud/service_account.json"
+_Emit = Callable[[str], Awaitable[None]]
+_ApproveTool = Callable[[str, dict], Awaitable[bool]]
 
 
 def _read_gcp_credentials() -> str | None:
@@ -76,89 +101,332 @@ def _read_gcp_credentials() -> str | None:
         ) from exc
 
 
+def _runner_env(request: QueryRequest) -> dict[str, str]:
+    """Pass current provider settings only to this turn's runner, including on resume."""
+    envs = {key: value for key in _PROVIDER_ENV_KEYS if (value := os.environ.get(key))}
+    if request.anthropic_api_key:
+        envs["ANTHROPIC_API_KEY"] = request.anthropic_api_key
+    if request.openrouter_api_key:
+        envs["ANTHROPIC_AUTH_TOKEN"] = request.openrouter_api_key
+    # Custom endpoints such as OpenRouter must not use a direct Anthropic API
+    # key, which would validate their model names against Anthropic's API.
+    if envs.get("ANTHROPIC_BASE_URL") and envs.get("ANTHROPIC_AUTH_TOKEN"):
+        envs["ANTHROPIC_API_KEY"] = ""
+    return envs
+
+
 async def _create_sandbox(
     api_key: str | None,
     timeout: int,
-    envs: dict[str, str],
     request_id: str,
-) -> AsyncSandbox:
-    """Create sandbox, falling back to base template + runtime SDK install."""
+) -> tuple[AsyncSandbox, bool]:
+    """Acquire the sandbox before doing any work that may need cleanup."""
+    # The server loads its project .env after importing this module.
+    template = os.environ.get("SANDSTORM_TEMPLATE") or TEMPLATE
     with get_tracer().start_as_current_span(
-        "sandbox.create", attributes={"sandstorm.template": TEMPLATE}
+        "sandbox.create", attributes={"sandstorm.template": template}
     ) as span:
         start = time.monotonic()
-        logger.info("[%s] Creating sandbox template=%s", request_id, TEMPLATE)
-        used_fallback = False
         try:
             sbx = await AsyncSandbox.create(
-                template=TEMPLATE,
+                template=template,
                 api_key=api_key,
                 timeout=timeout,
-                envs=envs,
                 metadata={"request_id": request_id},
             )
-        except NotFoundException:
-            used_fallback = True
-            span.set_attribute("sandstorm.template_fallback", True)
+        except SandboxException as exc:
+            # E2B's create endpoint can surface a missing template as a
+            # generic SandboxException with HTTP status 404.
+            if template == FALLBACK_TEMPLATE or (
+                not isinstance(exc, TemplateNotFoundException) and exc.status_code != 404
+            ):
+                raise
             logger.warning(
-                "[%s] Template %r not found, falling back to %r (adds ~15s overhead)",
-                request_id,
-                TEMPLATE,
-                FALLBACK_TEMPLATE,
+                "[%s] Template %r not found, using %r", request_id, template, FALLBACK_TEMPLATE
             )
+            template = FALLBACK_TEMPLATE
             sbx = await AsyncSandbox.create(
-                template=FALLBACK_TEMPLATE,
+                template=template,
                 api_key=api_key,
                 timeout=timeout,
-                envs=envs,
                 metadata={"request_id": request_id},
             )
-            await sbx.commands.run(
-                "mkdir -p /opt/agent-runner"
-                " && cd /opt/agent-runner"
-                " && npm init -y"
-                f" && npm install @anthropic-ai/claude-agent-sdk@{SDK_VERSION}",
-                timeout=_SDK_INSTALL_TIMEOUT,
-            )
-        duration = time.monotonic() - start
-        span.set_attribute("sandstorm.template_fallback", used_fallback)
+        span.set_attribute("sandstorm.template_fallback", template == FALLBACK_TEMPLATE)
         span.set_attribute("sandstorm.sandbox_id", sbx.sandbox_id)
-        record_sandbox_creation(
-            duration, template=FALLBACK_TEMPLATE if used_fallback else TEMPLATE
-        )
-        sandbox_started()
-        logger.info("[%s] Sandbox created: %s", request_id, sbx.sandbox_id)
-        return sbx
+        record_sandbox_creation(time.monotonic() - start, template=template)
+        return sbx, template == FALLBACK_TEMPLATE
 
 
-async def _cleanup(task: asyncio.Task | None, sbx: AsyncSandbox, request_id: str) -> None:
-    """Cancel the background command task and destroy the sandbox."""
+async def _release(
+    sbx: AsyncSandbox, request_id: str, *, pause: bool, cancelled: asyncio.Event | None
+) -> bool:
+    """Only a successful pause leaves a reusable, non-billable sandbox."""
     with get_tracer().start_as_current_span(
-        "sandbox.cleanup",
-        attributes={"sandstorm.sandbox_id": sbx.sandbox_id},
+        "sandbox.cleanup", attributes={"sandstorm.sandbox_id": sbx.sandbox_id}
     ):
-        # task may be None if an error occurred before create_task()
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        elif task is not None:
-            # Task finished — suppress any command exit exception
+        saved = False
+        try:
+            if pause and not (cancelled and cancelled.is_set()):
+                # The SDK transcript and working files live on disk. Discard
+                # background processes and credentials held in process memory.
+                await sbx.pause(mode="filesystem")
+                saved = not (cancelled and cancelled.is_set())
+        except Exception:
+            logger.warning(
+                "[%s] Could not pause sandbox, killing instead", request_id, exc_info=True
+            )
+        finally:
+            # A disconnect can interrupt pause itself. Always destroy a
+            # sandbox that has no confirmed snapshot, even during cancellation.
+            if not saved:
+                try:
+                    await asyncio.shield(sbx.kill())
+                except Exception:
+                    logger.error(
+                        "[%s] Failed to destroy sandbox %s",
+                        request_id,
+                        sbx.sandbox_id,
+                        exc_info=True,
+                    )
+        return saved
+
+
+class _ApprovalBridge:
+    """Keep control records private to one run and its background command."""
+
+    def __init__(
+        self, tools: list[str], callback: _ApproveTool | None, cancelled: asyncio.Event | None
+    ) -> None:
+        self.tools = tools
+        self.callback = callback
+        self.cancelled = cancelled
+        self.requests: asyncio.Queue[dict] = asyncio.Queue(_QUEUE_MAXSIZE)
+        self.write_lock = asyncio.Lock()
+
+    def _selected(self, name: str) -> bool:
+        return any(
+            rule in ("*", name)
+            or (rule.startswith("mcp__") and rule.endswith("__*") and name.startswith(rule[:-1]))
+            for rule in self.tools
+        )
+
+    async def _answer(self, handle: AsyncCommandHandle[None], request: dict) -> None:
+        name, args = request.get("tool_name"), request.get("tool_input")
+        approved = False
+        if (
+            self.callback
+            and isinstance(name, str)
+            and isinstance(args, dict)
+            and self._selected(name)
+        ):
             try:
-                task.result()
+                # The command and sandbox still have their original deadlines.
+                async with asyncio.timeout(_APPROVAL_TIMEOUT):
+                    approved = await self.callback(name, args) is True
             except Exception:
-                logger.warning(
-                    "[%s] Task exception suppressed (runner likely streamed the error)",
-                    request_id,
-                    exc_info=True,
-                )
-        logger.info("[%s] Destroying sandbox %s", request_id, sbx.sandbox_id)
-        await sbx.kill()
+                # Neither prompt arguments nor callback errors belong in logs.
+                approved = False
+        async with self.write_lock:
+            response = {
+                "type": "approval_decision",
+                "request_id": request["request_id"],
+                "approved": approved and not (self.cancelled and self.cancelled.is_set()),
+            }
+            await handle.send_stdin(json.dumps(response) + "\n")
+
+    async def _respond(self, handle: AsyncCommandHandle[None]) -> None:
+        # A long user decision must not stall stdout or a second simultaneous
+        # request. Only the final writes to the command's stdin are serialized.
+        seen: set[str] = set()
+        async with asyncio.TaskGroup() as pending:
+            while True:
+                request = await self.requests.get()
+                key = request.get("request_id")
+                if not isinstance(key, str) or not key:
+                    raise ValueError("Missing approval request ID")
+                if key not in seen:
+                    seen.add(key)
+                    pending.create_task(self._answer(handle, request))
+
+    async def wait(self, handle: AsyncCommandHandle[None]) -> None:
+        command = asyncio.create_task(handle.wait())
+        replies = asyncio.create_task(self._respond(handle))
+        try:
+            done, _ = await asyncio.wait((command, replies), return_when=asyncio.FIRST_COMPLETED)
+            if replies in done:
+                # A failed stdin delivery invalidates this run. Don't retry a
+                # tool whose execution state is no longer known.
+                raise RuntimeError("Could not deliver a tool approval decision")
+            await command
+        finally:
+            replies.cancel()
+            command.cancel()
+            await asyncio.gather(replies, command, return_exceptions=True)
 
 
-def _to_str(data) -> str:
-    """Coerce callback data to str (E2B may pass non-string types)."""
-    return data if isinstance(data, str) else str(data)
+async def _run_command(
+    sbx: AsyncSandbox,
+    envs: dict[str, str],
+    timeout: int,
+    emit: _Emit,
+    approvals: _ApprovalBridge | None,
+    transient_context: str | None,
+) -> bool:
+    """Frame E2B's arbitrary UTF-8 chunks as one complete SDK event per record."""
+    pending = ""
+    outcome = RunOutcome()
+
+    async def on_stdout(chunk: str) -> None:
+        nonlocal pending
+        records = (pending + chunk).split("\n")
+        pending = records.pop()
+        for record in records:
+            if line := record.strip():
+                event = outcome.consume(line)
+                if transient_context is not None:
+                    # The normal stream can contain replayed input, model
+                    # diagnostics, and a session ID. None belong in this reply.
+                    if event.get("type") == "result" and not outcome.error:
+                        keys = ("type", "subtype", "result", "total_cost_usd", "num_turns")
+                        await emit(json.dumps({key: event[key] for key in keys if key in event}))
+                    elif event.get("type") in ("error", "result"):
+                        await emit('{"type":"error","error":"Slack synthesis failed"}')
+                elif event.get("type") == "approval_request":
+                    if approvals:
+                        await approvals.requests.put(event)
+                elif event:
+                    await emit(line)
+
+    async def on_stderr(chunk: str) -> None:
+        if transient_context is None and (text := chunk.strip()):
+            await emit(json.dumps({"type": "stderr", "data": text}))
+
+    try:
+        run = partial(
+            sbx.commands.run,
+            _RUNNER_COMMAND,
+            timeout=timeout,
+            envs=envs,
+            on_stdout=on_stdout,
+            on_stderr=on_stderr,
+            retain_output=False,
+        )
+        if transient_context is not None:
+            handle = await run(background=True, stdin=True)
+            try:
+                context = {"type": "transient_context", "context": transient_context}
+                await handle.send_stdin(json.dumps(context) + "\n")
+                await handle.wait()
+            except CommandExitException:
+                raise
+            except Exception:
+                # Transport exceptions may include the stdin payload.
+                raise RuntimeError("Slack synthesis failed") from None
+        elif approvals:
+            handle = await run(background=True, stdin=True)
+            await approvals.wait(handle)
+        else:
+            await run()
+    except CommandExitException:
+        # A structured error from runner.mjs is already terminal. Do not mask
+        # it with the generic exit code or silently swallow a real crash.
+        if pending.strip():
+            await on_stdout("\n")
+        if not outcome.error:
+            if transient_context is not None:
+                raise RuntimeError("Slack synthesis failed") from None
+            raise
+    if pending.strip():
+        await on_stdout("\n")
+    if not outcome.received_result and not outcome.error:
+        raise RuntimeError("Agent stopped without a result")
+    return not outcome.error
+
+
+async def _execute(
+    sbx: AsyncSandbox,
+    request: QueryRequest,
+    request_id: str,
+    *,
+    fallback: bool,
+    agent_config: dict,
+    skills: dict[str, dict[str, str]],
+    binary_files: dict[str, bytes],
+    gcp_credentials: str | None,
+    emit: _Emit,
+    approvals: _ApprovalBridge | None,
+    transient_context: str | None,
+) -> bool:
+    """Run the same setup and execution on a fresh or reconnected sandbox."""
+    if fallback:
+        await sbx.commands.run(PREPARE_RUNNER_DIR, user="root", timeout=10)
+    await sbx.commands.run(INSTALL_SDK, timeout=_SDK_INSTALL_TIMEOUT)
+    if skills:
+        await _upload_skills(sbx, skills, request_id)
+    if request.files:
+        await _upload_files(sbx, request.files, request_id)
+    if binary_files:
+        await sbx.files.write_files(
+            [{"path": f"/home/user/{name}", "data": data} for name, data in binary_files.items()]
+        )
+
+    envs = _runner_env(request)
+    if transient_context is not None:
+        envs.pop("LINEAR_API_KEY", None)
+        envs["DISABLE_PROMPT_CACHING"] = "1"
+        envs["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    if not agent_config["has_skills"]:
+        envs["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
+    if gcp_credentials:
+        envs["GOOGLE_APPLICATION_CREDENTIALS"] = _GCP_CREDENTIALS_SANDBOX_PATH
+        await sbx.files.write(_GCP_CREDENTIALS_SANDBOX_PATH, gcp_credentials)
+    # Refresh the script as well as the prompt, so paused sessions upgrade
+    # with the server. E2B's write_files creates missing parent directories.
+    await sbx.files.write_files(
+        [
+            {"path": "/home/user/.claude/settings.json", "data": "{}"},
+            {"path": f"{RUNNER_DIR}/runner.mjs", "data": _RUNNER_SCRIPT},
+            {"path": f"{RUNNER_DIR}/agent_config.json", "data": json.dumps(agent_config)},
+        ]
+    )
+
+    marker = None
+    if transient_context is None:
+        try:
+            marker = await _create_extraction_marker(sbx, request_id)
+        except Exception:
+            logger.warning("[%s] Failed to create extraction marker", request_id, exc_info=True)
+
+    model = agent_config.get("model")
+    start = time.monotonic()
+    with get_tracer().start_as_current_span(
+        "agent.execute",
+        attributes={
+            "sandstorm.model": model or "",
+            "sandstorm.sandbox_id": sbx.sandbox_id,
+            "sandstorm.has_skills": agent_config["has_skills"],
+        },
+    ):
+        try:
+            if not await _run_command(
+                sbx, envs, agent_config["timeout"], emit, approvals, transient_context
+            ):
+                return False
+        finally:
+            record_agent_execution(time.monotonic() - start, model=model)
+
+    if gcp_credentials:
+        # A new copy is supplied on every turn, so don't save it in the snapshot.
+        with contextlib.suppress(FileNotFoundException):
+            await sbx.files.remove(_GCP_CREDENTIALS_SANDBOX_PATH)
+    if marker is not None:
+        inputs = set(request.files or {}) | set(binary_files)
+        try:
+            for file_event in await _extract_generated_files(sbx, inputs, request_id, marker):
+                await emit(file_event)
+        except Exception:
+            logger.warning("[%s] File extraction failed", request_id, exc_info=True)
+    return True
 
 
 async def run_agent_in_sandbox(
@@ -169,285 +437,138 @@ async def run_agent_in_sandbox(
     sandbox_id: str | None = None,
     sandbox_id_out: list[str] | None = None,
     binary_files: dict[str, bytes] | None = None,
+    approve_tool: _ApproveTool | None = None,
+    approval_tools: list[str] | None = None,
+    transient_context: str | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Create an E2B sandbox, run the Claude Agent SDK query(), and yield messages."""
-    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
-    _queue_full_warned = False
+    """Yield one JSON record per event and retain only successfully paused sandbox IDs."""
+    signal = cancellation_event(request_id)
+    cancelled = json.dumps({"type": "error", "error": "cancelled by user"})
+    if signal and signal.is_set():
+        yield cancelled
+        return
 
-    def _enqueue(data: str) -> None:
-        """Put data on the queue, dropping if full (sync callbacks can't await)."""
-        nonlocal _queue_full_warned
-        try:
-            queue.put_nowait(data)
-        except asyncio.QueueFull:
-            record_queue_drop()
-            if not _queue_full_warned:
-                _queue_full_warned = True
-                logger.warning(
-                    "[%s] Queue full (maxsize=%d), dropping messages — consumer can't keep up",
-                    request_id,
-                    queue.maxsize,
-                )
-                # Notify client via SSE so they know data was lost
-                with contextlib.suppress(asyncio.QueueFull):
-                    queue.put_nowait(
-                        json.dumps(
-                            {
-                                "type": "warning",
-                                "message": "Output buffer full, some messages may be dropped",
-                            }
-                        )
-                    )
-
-    sandstorm_config = load_sandstorm_config() or {}
-    task = None
-
-    # Load skills from skills_dir (needed by both paths for _build_agent_config)
-    disk_skills: dict[str, dict[str, str]] = {}
-    if sandstorm_config.get("skills_dir"):
-        disk_skills.update(_load_skills_dir(sandstorm_config["skills_dir"]))
-
-    agent_config, merged_skills = _build_agent_config(request, sandstorm_config, disk_skills)
-    has_skills = agent_config["has_skills"]
+    config = load_sandstorm_config() or {}
+    if transient_context is not None:
+        if not isinstance(transient_context, str) or not transient_context.strip():
+            raise ValueError("Missing transient Slack context")
+        # A synthesis turn can neither inherit nor produce an agent workspace.
+        # Remove integrations before resolving any MCP credentials or skills.
+        keep_alive, sandbox_id, binary_files, approval_tools = False, None, None, None
+        config = {**config, "mcp_servers": None, "agents": None, "template_skills": False}
+        config.pop("skills_dir", None)
+        request = request.model_copy(
+            update={
+                "files": None,
+                "resume": None,
+                "fork_session": None,
+                "allowed_tools": [],
+                "extra_agents": None,
+                "extra_skills": None,
+                "output_format": {},
+                "include_partial_messages": False,
+            }
+        )
+    disk_skills = _load_skills_dir(config["skills_dir"]) if config.get("skills_dir") else {}
+    agent_config, skills = _build_agent_config(request, config, disk_skills)
+    if transient_context is not None:
+        agent_config["ephemeral"] = True
+    approvals = None
+    if approval_tools:
+        agent_config["approval_tools"] = list(approval_tools)
+        approvals = _ApprovalBridge(agent_config["approval_tools"], approve_tool, signal)
+    gcp_credentials = _read_gcp_credentials()
     timeout = agent_config["timeout"]
 
-    # Track input file names to exclude from file extraction later
-    input_file_names: set[str] = set()
-    if request.files:
-        input_file_names.update(request.files.keys())
-    if binary_files:
-        input_file_names.update(binary_files.keys())
-
+    sbx = None
+    fallback = False
     if sandbox_id:
-        # connect() auto-resumes a paused sandbox; callers handle NotFoundException.
-        logger.info("[%s] Reconnecting to sandbox %s", request_id, sandbox_id)
-        sbx = await AsyncSandbox.connect(sandbox_id, api_key=request.e2b_api_key)
-        await sbx.set_timeout(timeout)
-        sandbox_started()
-
-        # Upload extra skills that aren't already in the sandbox
-        extra_skills_to_upload = {k: v for k, v in merged_skills.items() if k not in disk_skills}
-        if extra_skills_to_upload:
-            await _upload_skills(sbx, extra_skills_to_upload, request_id)
-
-        # Upload user files if provided
-        if request.files:
-            await _upload_files(sbx, request.files, request_id)
-        if binary_files:
-            logger.info("[%s] Uploading %d binary files", request_id, len(binary_files))
-            await sbx.files.write_files(
-                [
-                    {"path": f"/home/user/{path}", "data": data}
-                    for path, data in binary_files.items()
-                ]
-            )
-
-        # Write new agent_config with the new prompt
-        await sbx.files.write_files(
-            [
-                {
-                    "path": "/opt/agent-runner/agent_config.json",
-                    "data": json.dumps(agent_config),
-                },
-            ]
-        )
-    else:
-        # --- Normal create path ---
-        # Build sandbox env vars: API key + any provider env vars from .env
-        sandbox_envs: dict[str, str] = {}
-        if request.anthropic_api_key:
-            sandbox_envs["ANTHROPIC_API_KEY"] = request.anthropic_api_key
-        for key in _PROVIDER_ENV_KEYS:
-            val = os.environ.get(key)
-            if val:
-                sandbox_envs[key] = val
-
-        # Per-request OpenRouter key overrides env var
-        if request.openrouter_api_key:
-            sandbox_envs["ANTHROPIC_AUTH_TOKEN"] = request.openrouter_api_key
-
-        # When using a custom base URL with auth token (e.g. OpenRouter), the SDK
-        # must NOT receive a real ANTHROPIC_API_KEY — otherwise it validates model
-        # names against Anthropic's API and rejects non-Claude models.
-        if sandbox_envs.get("ANTHROPIC_BASE_URL") and sandbox_envs.get("ANTHROPIC_AUTH_TOKEN"):
-            sandbox_envs["ANTHROPIC_API_KEY"] = ""
-
-        # Eagerly read GCP credentials (TOCTOU fix: read now, upload later)
-        gcp_creds_content = _read_gcp_credentials()
-        if gcp_creds_content:
-            sandbox_envs["GOOGLE_APPLICATION_CREDENTIALS"] = _GCP_CREDENTIALS_SANDBOX_PATH
-
-        sbx = await _create_sandbox(request.e2b_api_key, timeout, sandbox_envs, request_id)
-        if sandbox_id_out is not None:
-            sandbox_id_out.append(sbx.sandbox_id)
-
-    try:
-        if not sandbox_id:
-            # Full setup only needed for fresh sandboxes
-            # Build Claude Agent SDK settings
-            settings: dict = {
-                "permissions": {"allow": [], "deny": []},
-            }
-            if not has_skills:
-                settings["env"] = {"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1"}
-
-            # Create all needed directories in a single command
-            dirs = ["/home/user/.claude"]
-            if gcp_creds_content:
-                dirs.append(posixpath.dirname(_GCP_CREDENTIALS_SANDBOX_PATH))
-            await sbx.commands.run(
-                " && ".join(f"mkdir -p {shlex.quote(d)}" for d in dirs),
-                timeout=5,
-            )
-
-            # Upload skills (batch mkdir + batch write)
-            # When template_skills is set, disk skills are already baked into the
-            # sandbox image — only upload extra skills that aren't in the template.
-            skills_to_upload = merged_skills
-            if sandstorm_config.get("template_skills"):
-                skills_to_upload = {k: v for k, v in merged_skills.items() if k not in disk_skills}
-            if skills_to_upload:
-                await _upload_skills(sbx, skills_to_upload, request_id)
-
-            # Upload user files (batch write)
-            if request.files:
-                await _upload_files(sbx, request.files, request_id)
-            if binary_files:
-                logger.info("[%s] Uploading %d binary files", request_id, len(binary_files))
-                await sbx.files.write_files(
-                    [
-                        {"path": f"/home/user/{path}", "data": data}
-                        for path, data in binary_files.items()
-                    ]
-                )
-
-            # Batch-write all infrastructure files in a single API call
-            if gcp_creds_content:
-                logger.info("[%s] Uploading GCP credentials to sandbox", request_id)
-            await sbx.files.write_files(
-                [
-                    {
-                        "path": "/home/user/.claude/settings.json",
-                        "data": json.dumps(settings, indent=2),
-                    },
-                    {"path": "/opt/agent-runner/runner.mjs", "data": _RUNNER_SCRIPT},
-                    {
-                        "path": "/opt/agent-runner/agent_config.json",
-                        "data": json.dumps(agent_config),
-                    },
-                    *(
-                        [{"path": _GCP_CREDENTIALS_SANDBOX_PATH, "data": gcp_creds_content}]
-                        if gcp_creds_content
-                        else []
-                    ),
-                ]
-            )
-
-        extraction_marker = None
         try:
-            extraction_marker = await _create_extraction_marker(sbx, request_id)
-        except Exception:
-            logger.warning("[%s] Failed to create extraction marker", request_id, exc_info=True)
-
-        # Run the SDK query() via the runner script
-        logger.info(
-            "[%s] Starting agent (model=%s, max_turns=%s)",
-            request_id,
-            agent_config.get("model"),
-            agent_config.get("max_turns"),
-        )
-
-        def _on_stdout(data):
-            _enqueue(_to_str(data))
-
-        def _on_stderr(data):
-            text = _to_str(data).strip()
-            if text:
-                _enqueue(json.dumps({"type": "stderr", "data": text}))
-
-        async def run_command():
-            try:
-                await sbx.commands.run(
-                    "node /opt/agent-runner/runner.mjs",
-                    timeout=_RUNNER_TIMEOUT,
-                    on_stdout=_on_stdout,
-                    on_stderr=_on_stderr,
-                )
-            finally:
-                await queue.put(None)
-
-        agent_start = time.monotonic()
-        with get_tracer().start_as_current_span(
-            "agent.execute",
-            attributes={
-                "sandstorm.model": agent_config.get("model") or "",
-                "sandstorm.sandbox_id": sbx.sandbox_id,
-                "sandstorm.has_skills": has_skills,
-            },
-        ):
-            task = asyncio.create_task(run_command())
-
-            # Yield messages from queue until the process ends or the run
-            # is cancelled. is_cancelled() is an O(1) dict check; cancellation
-            # breaks the loop and the finally block tears the sandbox down.
-            while True:
-                line = await queue.get()
-                if line is None:
-                    break
-                line = line.strip()
-                if line:
-                    yield line
-                if is_cancelled(request_id):
-                    logger.info("[%s] Cancellation received — stopping stream", request_id)
-                    yield json.dumps({"type": "error", "error": "cancelled by user"})
-                    break
-
-            record_agent_execution(
-                time.monotonic() - agent_start,
-                model=agent_config.get("model"),
+            sbx = await AsyncSandbox.connect(
+                sandbox_id, api_key=request.e2b_api_key, timeout=timeout
             )
+        except SandboxNotFoundException:
+            # Retry only a positively expired ID, never a run that might have
+            # already taken actions. The fresh sandbox has no prior transcript.
+            agent_config.update(resume=None, fork_session=None)
+            yield json.dumps(
+                {
+                    "type": "warning",
+                    "code": "sandbox_expired",
+                    "message": "Previous sandbox expired. Starting fresh from the Slack thread.",
+                }
+            )
+    if sbx is None:
+        if signal and signal.is_set():
+            yield cancelled
+            return
+        sbx, fallback = await _create_sandbox(request.e2b_api_key, timeout, request_id)
+    sandbox_started()
+    # Async E2B callbacks can await queue space. A separate wake-up signal
+    # lets a silent, failed or cancelled command finish even when the queue
+    # is full, without sacrificing a delta or terminal result.
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
+    ready = asyncio.Event()
 
-        # Extract files created by the agent (sandbox still alive)
-        if extraction_marker is not None:
-            try:
-                generated = await _extract_generated_files(
-                    sbx,
-                    input_file_names,
-                    request_id,
-                    extraction_marker,
-                )
-                for file_event in generated:
-                    yield file_event
-            except Exception:
-                logger.warning("[%s] File extraction failed", request_id, exc_info=True)
+    async def emit(line: str) -> None:
+        await queue.put(line)
+        ready.set()
 
-    finally:
-        sandbox_stopped()
-        if keep_alive:
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-            elif task is not None:
-                try:
-                    task.result()
-                except Exception:
-                    logger.warning("[%s] Task exception suppressed", request_id, exc_info=True)
-            # Pause preserves filesystem + running processes and stops billing
-            # for compute. connect() on the next message auto-resumes. If pause
-            # fails, fall back to kill() so we never orphan a billable sandbox.
-            try:
-                await sbx.pause()
-                logger.info("[%s] Paused sandbox %s", request_id, sbx.sandbox_id)
-            except Exception:
-                logger.error(
-                    "[%s] Failed to pause sandbox %s — killing instead to avoid "
-                    "orphaning a billable sandbox",
-                    request_id,
-                    sbx.sandbox_id,
-                    exc_info=True,
-                )
-                with contextlib.suppress(Exception):
-                    await sbx.kill()
+    tasks: list[asyncio.Task] = []
+    successful = False
+    try:
+        if config.get("template_skills") and not fallback:
+            # Explicit skill overrides take precedence over a baked skill.
+            skills = {
+                k: v
+                for k, v in skills.items()
+                if k not in disk_skills or k in (request.extra_skills or {})
+            }
         else:
-            await _cleanup(task, sbx, request_id)
+            agent_config["skills"] = list(skills)
+        if not signal or not signal.is_set():
+            worker = asyncio.create_task(
+                _execute(
+                    sbx,
+                    request,
+                    request_id,
+                    fallback=fallback,
+                    agent_config=agent_config,
+                    skills=skills,
+                    binary_files=binary_files or {},
+                    gcp_credentials=gcp_credentials,
+                    emit=emit,
+                    approvals=approvals,
+                    transient_context=transient_context,
+                )
+            )
+            tasks.append(worker)
+            if signal:
+                tasks.append(asyncio.create_task(signal.wait()))
+            for task in tasks:
+                task.add_done_callback(lambda _: ready.set())
+
+            while not signal or not signal.is_set():
+                if not queue.empty():
+                    yield queue.get_nowait()
+                elif worker.done():
+                    successful = worker.result()
+                    break
+                else:
+                    ready.clear()
+                    await ready.wait()
+    finally:
+        for task in tasks:
+            task.cancel()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            sandbox_stopped()
+            saved = await _release(
+                sbx, request_id, pause=keep_alive and successful, cancelled=signal
+            )
+            if saved and sandbox_id_out is not None:
+                sandbox_id_out.append(sbx.sandbox_id)
+
+    if signal and signal.is_set():
+        yield cancelled

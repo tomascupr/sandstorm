@@ -1,8 +1,8 @@
 """In-memory cancellation primitive for in-flight agent runs.
 
-A run registers an `asyncio.Event` at start. The streaming generator in
-`sandbox.py` polls `is_cancelled(run_id)` between SDK yields; when set,
-the loop exits and the finally block kills the sandbox. Surfaces:
+A run registers an `asyncio.Event` at start and unregisters it in a finally
+block. The sandbox worker waits on the event even when the SDK is silent.
+Cancellation stops the command and destroys its sandbox. Surfaces:
 
 - HTTP: ``POST /runs/<run_id>/cancel``
 - Slack: ``/cancel`` slash command
@@ -26,10 +26,13 @@ _active_runs: dict[str, asyncio.Event] = {}
 
 
 def register_run(run_id: str) -> asyncio.Event:
-    """Return a fresh cancellation event for this run and register it."""
-    event = asyncio.Event()
-    _active_runs[run_id] = event
-    return event
+    """Keep earlier cancellation signals when a run crosses processing stages."""
+    return _active_runs.setdefault(run_id, asyncio.Event())
+
+
+def cancellation_event(run_id: str) -> asyncio.Event | None:
+    """Return a live run's signal without registering a new run."""
+    return _active_runs.get(run_id)
 
 
 def unregister_run(run_id: str) -> None:

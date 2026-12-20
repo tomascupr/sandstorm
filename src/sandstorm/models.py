@@ -2,7 +2,7 @@ import os
 import re
 from posixpath import normpath
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 # Shared pattern for validating skill and agent names
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -16,6 +16,10 @@ PROVIDER_TOGGLE_KEYS = (
 
 
 class QueryRequest(BaseModel):
+    # Internal delivery context. These are never read from a public HTTP payload.
+    _memory_scopes: frozenset[str] | None = PrivateAttr(default=None)
+    _channel_instructions: str = PrivateAttr(default="")
+
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -92,12 +96,16 @@ class QueryRequest(BaseModel):
         description="Whitelist agents by name (subset of sandstorm.json). None = use all.",
     )
 
-    # Agent SDK session controls — enables ds replay and Slack thread resume
+    # Streaming and continuation of a session in its original sandbox.
+    include_partial_messages: bool = Field(
+        default=False,
+        description="Include incremental SDK stream_event deltas alongside complete messages.",
+    )
     resume: str | None = Field(
         default=None,
         description=(
-            "Agent SDK session ID to resume. Combined with fork_session, lets `ds replay`"
-            " branch a prior session with a new model/config while preserving its transcript."
+            "Agent SDK session ID. Requires a transcript in the same execution environment. "
+            "A new HTTP query or CLI replay starts in a fresh sandbox."
         ),
     )
     fork_session: bool | None = Field(
@@ -107,7 +115,8 @@ class QueryRequest(BaseModel):
     max_budget_usd: float | None = Field(
         default=None,
         ge=0.0,
-        description="Hard cap on run cost in USD. Passed as maxBudgetUsd to the Agent SDK.",
+        allow_inf_nan=False,
+        description="Agent SDK model spending limit in USD. Excludes sandbox and tool costs.",
     )
 
     # User memory (context injection — not a tool the agent decides to call)
@@ -126,7 +135,7 @@ class QueryRequest(BaseModel):
         default=None,
         description=(
             "Optional Slack channel ID for channel-scoped memory visibility."
-            " Runs in a channel see team + channel + user memories concatenated."
+            " Slack limits personal memories to direct messages."
         ),
     )
     remember: str | None = Field(

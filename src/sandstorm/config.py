@@ -10,6 +10,7 @@ from typing import Any
 from dotenv import dotenv_values
 from dotenv import load_dotenv as _load_dotenv
 
+from .channels import validate_channels_section
 from .memory import memory_store
 from .models import NAME_PATTERN, QueryRequest
 
@@ -207,6 +208,9 @@ def _validate_sandstorm_config(raw: dict) -> dict:
         logger.warning("sandstorm.json: model must be a non-empty string — skipping")
         del validated["model"]
 
+    if "channels" in validated:
+        validated["channels"] = validate_channels_section(validated["channels"]) or {}
+
     if "runtime" in validated:
         runtime = validated["runtime"]
         provider = runtime.get("provider")
@@ -363,7 +367,7 @@ def _build_agent_config(
     )
     # Auto-add "Skill" only for config-sourced allowed_tools (not explicit request override)
     if (
-        allowed_tools is not None
+        allowed_tools
         and has_skills
         and not allowed_tools_from_request
         and "Skill" not in allowed_tools
@@ -373,8 +377,13 @@ def _build_agent_config(
     # Build system prompt, then apply append from config if set
     sys_prompt = sandstorm_config.get("system_prompt")
     env_append = sandstorm_config.get("system_prompt_append")
+    if request._channel_instructions:
+        env_append = "\n\n".join(filter(None, (env_append, request._channel_instructions)))
     memory_prefix = memory_store.as_prompt_prefix(
-        request.team_id, request.user_id, channel_id=request.channel_id
+        request.team_id,
+        request.user_id,
+        channel_id=request.channel_id,
+        scopes=request._memory_scopes,
     )
     if memory_prefix:
         env_append = memory_prefix + env_append if env_append else memory_prefix
@@ -407,9 +416,9 @@ def _build_agent_config(
         "has_skills": has_skills,
         "allowed_tools": allowed_tools,
         "timeout": timeout,
-        # Session controls for resume / ds replay — passed verbatim to runner.mjs
-        # which maps them onto Agent SDK query() options.
+        # Only a resumed sandbox has the prior transcript. CLI replay starts fresh.
         "resume": request.resume,
+        "include_partial_messages": request.include_partial_messages,
         "fork_session": request.fork_session,
         "max_budget_usd": request.max_budget_usd,
     }
