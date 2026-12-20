@@ -272,7 +272,7 @@ class SlackBrain:
                 return None
             permalink = await client.chat_getPermalink(channel=channel, message_ts=ts)
             url = source_url(permalink.get("permalink", ""), channel, ts)
-            if not url or self.store.get(team, fact.id) != fact:
+            if not url:
                 return None
             return Evidence(
                 channel,
@@ -294,10 +294,15 @@ class SlackBrain:
         channels = {fact.channel_id for fact in facts}
         checks = await asyncio.gather(*(self._public(client, team, c) for c in channels))
         allowed = {c for c, ok in zip(channels, checks, strict=True) if ok}
-        sources = await asyncio.gather(
-            *(self._read(client, fact) for fact in facts if fact.channel_id in allowed)
-        )
-        return [s for s in sources if s]
+        readable = [fact for fact in facts if fact.channel_id in allowed]
+        sources = await asyncio.gather(*(self._read(client, fact) for fact in readable))
+        # A correction or forget may land during any of the Slack reads.
+        current = self.store.source_states((team, f.channel_id, f.message_ts) for f in readable)
+        return [
+            source
+            for fact, source in zip(readable, sources, strict=True)
+            if source and current.get((team, fact.channel_id, fact.message_ts)) == fact
+        ]
 
     async def combine(
         self, client, team: str, event: dict, query: str, live: list[Evidence]
@@ -308,11 +313,12 @@ class SlackBrain:
         channel = event["channel"]
         other: list[Evidence] = []
         known: dict[str, Fact] = {}
+        states = self.store.source_states((team, s.channel, s.ts) for s in live)
         for source in live:
             key = (team, source.channel, source.ts)
-            if self.store.source_hidden(*key):
+            if key not in states:
                 continue
-            fact = self.store.get_source(*key)
+            fact = states[key]
             if self.enabled and fact:
                 known[fact.id] = fact
             elif not fact or not fact.corrected_by:
@@ -443,14 +449,12 @@ class SlackBrain:
             "text": prompt,
         }
 
-    async def _reply(self, client, team: str, channel: str, message: dict) -> Evidence | None:
+    async def _reply(
+        self, client, team: str, channel: str, message: dict, fact: Fact | None
+    ) -> Evidence | None:
         ts = message["ts"]
-        if self.store.source_hidden(team, channel, ts):
-            return None
         if not await _member(client, team, message["user"]):
             return None
-        # A correction or explicit forget also applies to an update in the thread.
-        fact = self.store.get_source(team, channel, ts)
         if fact:
             return await self._read(client, fact)
         permalink = await client.chat_getPermalink(channel=channel, message_ts=ts)
@@ -503,10 +507,17 @@ class SlackBrain:
             decision_ts=fact.message_ts,
             event_ts=event["ts"],
         )
+        # Honor corrections and explicit forgets on updates as well as the decision.
+        messages = {(team, fact.channel_id, reply["ts"]): reply for reply in replies}
+        states = self.store.source_states(messages)
         updates = await asyncio.gather(
-            *(self._reply(client, team, fact.channel_id, reply) for reply in replies)
+            *(
+                self._reply(client, team, fact.channel_id, messages[k], f)
+                for k, f in states.items()
+            )
         )
-        if self.store.get(team, fact.id) != fact:
+        states[(team, fact.channel_id, fact.message_ts)] = fact
+        if self.store.source_states(states) != states:
             return []
         return sources + [source for source in updates if source]
 
@@ -613,16 +624,18 @@ class SlackBrain:
                 return False
         if not self.path.is_file():
             return not any(source.fact_id for source in sources)
-        known = []
+        states = self.store.source_states((team, s.channel, s.ts) for s in sources)
+        known: list[Fact] = []
         for source in sources:
-            if self.store.source_hidden(team, source.channel, source.ts):
+            key = (team, source.channel, source.ts)
+            if key not in states:
                 return False
+            fact = states[key]
             if source.fact_id:
-                fact = self.store.get(team, source.fact_id)
-                if not fact:
+                if not fact or fact.id != source.fact_id:
                     return False
                 known.append(fact)
-            elif self.store.get_source(team, source.channel, source.ts):
+            elif fact:
                 # This live search hit has since been classified or corrected.
                 return False
         if not known:

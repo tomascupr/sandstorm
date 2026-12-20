@@ -48,9 +48,10 @@ def test_lazy_private_and_durable(store, path):
     fact = observe(store)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     reopened = BrainStore(path)
-    assert reopened.get("T1", fact.id) == fact == reopened.get_source(*SOURCE)
+    assert reopened.get("T1", fact.id) == fact == reopened.source_states([SOURCE])[SOURCE]
     assert reopened.get("T2", fact.id) is None
-    assert reopened.get_source("T1", "C2", SOURCE[2]) is None
+    missing = ("T1", "C2", SOURCE[2])
+    assert reopened.source_states([missing]) == {missing: None}
     assert reopened.search("T2", "checkout") == []
 
 
@@ -61,14 +62,79 @@ def test_removing_local_state_recreates_an_empty_private_store(store, path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
+def test_empty_batch_never_opens_store(store, path):
+    assert store.source_states(iter(())) == {}
+    assert not path.parent.exists()
+
+
+@pytest.mark.parametrize(("variable_limit", "queries"), [(999, 1), (4, 2)])
+def test_source_batch_one_snapshot_across_teams_and_sqlite_limits(
+    store, monkeypatch, variable_limit, queries
+):
+    known = ("T1", "C1", "101.1")
+    equivalent = ("T1", "C1", "101.100000")
+    foreign = ("T2", "C1", "101.1")
+    removed = ("T1", "C2", "101.1")
+    missing = ("T1", "C2", "102")
+    rejected = ("T1", "C1", "103")
+    original = observe(store, known)
+    assert store.correct("T1", original.id, user_id="U1", text="updated")
+    corrected = store.get("T1", original.id)
+    assert store.forget("T2", observe(store, foreign).id, user_id="U1")
+    store.delete_source(*removed)
+    store.discard(*rejected, revision="104")
+    trace = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, variable_limit)
+        db.set_trace_callback(trace.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    hits = [known, equivalent, foreign, removed, missing, rejected, known]
+    assert store.source_states(iter(hits)) == {
+        known: corrected,
+        equivalent: corrected,
+        missing: None,
+        rejected: None,
+    }
+    assert sum(q.startswith("BEGIN") for q in trace) == 1
+    assert sum(q.startswith(("WITH", "SELECT")) for q in trace) == queries
+
+
+def test_batch_expiry_removes_labels_and_temporary_hides_but_keeps_forgets(store, clock):
+    expired = ("T1", "C1", "101")
+    hidden = ("T1", "C1", "102")
+    observe(store, expired)
+    store.delete_source(*hidden)
+    assert store.forget("T1", observe(store).id, user_id="U1")
+    clock.now += 180 * 86400
+    assert store.source_states([SOURCE, hidden, expired]) == {expired: None, hidden: None}
+
+
+def test_channel_purged_during_input_collection_cannot_return_partial_results(store, path):
+    second = ("T1", "C1", "101")
+    observe(store)
+    observe(store, second)
+
+    def hits():
+        yield SOURCE
+        BrainStore(path).purge_channel("T1", "C1")
+        yield second
+
+    assert store.source_states(hits()) == {}
+
+
 def test_relevance_recent_first_and_distinct_sources(store):
-    older = observe(store, ("T1", "C1", "1"), text="ČÚPR delivery", subject="Rohlík")
-    newer = observe(store, ("T1", "C1", "2"), text="ČÚPR delivery", subject="Rohlík")
+    older = observe(store, ("T1", "C1", "1"), text="ZÁSILKA delivery", subject="Balík")
+    newer = observe(store, ("T1", "C1", "2"), text="ZÁSILKA delivery", subject="Balík")
     other = observe(store, ("T1", "C1", "3"), text="delivery metrics")
     foreign = observe(store, ("T1", "C2", "4"), text="new route")
-    observe(store, ("T2", "C1", "5"), text="delivery rohlik")
-    assert store.search("T1", "who owns rohlík and delivery?", limit=2) == [newer, other]
-    assert store.search("T1", "Kdo je Cupr?") == [newer, older]
+    observe(store, ("T2", "C1", "5"), text="delivery balik")
+    assert store.search("T1", "who owns balík and delivery?", limit=2) == [newer, other]
+    assert store.search("T1", "Kde je zasilka?") == [newer, older]
     assert store.search("T1", "", limit=1) == [foreign]
     assert store.search("T1", "", channel_id="C1", limit=1) == [other]
     assert store.search("T1", "route", channel_id="C1") == []
@@ -114,7 +180,7 @@ def test_edit_can_stop_being_knowledge_and_then_return(store):
     old = observe(store)
     store.discard(*SOURCE, revision="1734290001.000014")
     assert store.get("T1", old.id) is None
-    assert not store.source_hidden(*SOURCE)  # still available to Slack live search
+    assert store.source_states([SOURCE]) == {SOURCE: None}  # still eligible for live search
     assert observe(store, revision="1734290001.000013") is None
     assert observe(store, revision="1734290001.000014") is None
     latest = observe(store, revision="1734290001.000015")
@@ -132,23 +198,23 @@ def test_earlier_model_result_cannot_overwrite_later_pending_edit(store):
 def test_stale_live_read_invalidates_only_the_exact_observed_version(store):
     fact = observe(store)
     store.discard(*SOURCE, revision=fact.revision)  # Ordinary duplicate delivery.
-    assert store.get_source(*SOURCE) == fact
+    assert store.source_states([SOURCE]) == {SOURCE: fact}
     store.discard(*SOURCE, revision=fact.revision, invalidate_current=True)
-    assert store.get_source(*SOURCE) is None
+    assert store.source_states([SOURCE]) == {SOURCE: None}
     assert observe(store) is None
     newer = observe(store, revision="1734290002.100")
     store.discard(*SOURCE, revision=fact.revision, invalidate_current=True)
-    assert store.get_source(*SOURCE) == newer
+    assert store.source_states([SOURCE]) == {SOURCE: newer}
 
 
 def test_delete_beats_in_flight_or_out_of_order_source(store, clock):
     store.delete_source(*SOURCE)
-    assert store.source_hidden(*SOURCE)
-    assert not store.source_hidden("T2", "C1", SOURCE[2])
+    other = ("T2", "C1", SOURCE[2])
+    assert store.source_states([SOURCE, other]) == {other: None}
     assert observe(store) is None
     assert not store.reserve_extraction(*SOURCE, revision=SOURCE[2], daily_limit=5)
     clock.now += 180 * 86400
-    assert not store.source_hidden(*SOURCE)
+    assert store.source_states([SOURCE]) == {SOURCE: None}
 
 
 @pytest.mark.parametrize(
@@ -168,7 +234,7 @@ def test_correction_replaces_stale_keywords_and_records_editor(store, path):
     assert store.correct("T1", fact.id, user_id="U1", text="discounts")
     assert store.correct("T1", fact.id, user_id="UA", text="  Invoicing  ", is_admin=True)
     assert observe(store) is None
-    corrected = BrainStore(path).get_source(*SOURCE)
+    corrected = BrainStore(path).source_states([SOURCE])[SOURCE]
     assert corrected.corrected_by == "UA"
     assert corrected.author_id == "U1"
     assert corrected.text == "Invoicing"
@@ -185,8 +251,7 @@ def test_forget_erases_content_and_persists_only_suppression(store, path, clock,
     store.delete_source(*SOURCE)  # cannot turn a permanent suppression into an expiring one
     clock.now += 365 * 86400
     reopened = BrainStore(path)
-    assert reopened.source_hidden(*SOURCE)
-    assert reopened.get_source(*SOURCE) is None
+    assert reopened.source_states([SOURCE]) == {}
     assert not observe(reopened, revision="1734290003.000012")
     assert not reopened.search("T1", "")
     data = path.read_bytes()
@@ -203,10 +268,10 @@ def test_channel_purge_and_uninstall_have_different_scopes(store):
     assert store.search("T1", "") == [kept]
     assert store.get("T1", removed.id) is None
     assert observe(store) is None
-    assert store.source_hidden(*SOURCE)
+    assert store.source_states([SOURCE]) == {}
     store.purge_team("T1")
     assert store.search("T1", "") == []
-    assert not store.source_hidden(*SOURCE)
+    assert store.source_states([SOURCE]) == {SOURCE: None}
     assert store.reserve_extraction(*SOURCE, revision=SOURCE[2], daily_limit=1)
     assert store.search("T2", "checkout") == [foreign]
 

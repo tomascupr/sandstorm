@@ -9,10 +9,12 @@ import secrets
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+
+SourceKey = tuple[str, str, str]  # workspace, channel, message timestamp
 
 _DAY = 86400
 _DELETED = 2**63 - 1
@@ -280,15 +282,33 @@ class BrainStore:
                 (source, team_id, _DELETED, int(time.time())),
             )
 
-    def source_hidden(self, team_id: str, channel_id: str, message_ts: str) -> bool:
-        """Also exclude a forgotten or removed source from live Slack search."""
-        source = _source(team_id, channel_id, message_ts)
+    def source_states(self, keys: Iterable[SourceKey]) -> dict[SourceKey, Fact | None]:
+        """Resolve live search hits in one snapshot. Omit hidden sources entirely.
+
+        A present key with value None has no local fact or correction. Keep the
+        caller's original keys even when timestamps have equivalent spellings.
+        """
+        requested = {key: _source(*key) for key in keys}
+        if not requested:
+            return {}
+        sources = list(set(requested.values()))
+        visible: dict[bytes, Fact | None] = {}
         with self._transaction() as db:
-            return bool(
-                db.execute(
-                    "SELECT 1 FROM hidden WHERE source=? AND version=?", (source, _DELETED)
-                ).fetchone()
-            )
+            size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1
+            for start in range(0, len(sources), size):
+                batch = sources[start : start + size]
+                values = ",".join("(?)" for _ in batch)
+                rows = db.execute(
+                    f"""WITH requested(source) AS (VALUES {values})
+                        SELECT r.source AS requested_source, f.* FROM requested r
+                        LEFT JOIN facts f ON f.source=r.source
+                        LEFT JOIN hidden h ON h.source=r.source AND h.version=?
+                        WHERE h.source IS NULL""",
+                    (*batch, _DELETED),
+                )
+                for row in rows:
+                    visible[row["requested_source"]] = _fact(row) if row["id"] else None
+        return {key: visible[source] for key, source in requested.items() if source in visible}
 
     def purge_channel(self, team_id: str, channel_id: str) -> None:
         with self._transaction() as db:
@@ -310,13 +330,6 @@ class BrainStore:
             row = db.execute(
                 "SELECT * FROM facts WHERE team_id=? AND id=?", (team_id, fact_id)
             ).fetchone()
-            return _fact(row) if row else None
-
-    def get_source(self, team_id: str, channel_id: str, message_ts: str) -> Fact | None:
-        """Find the current correction for a source also returned by live search."""
-        source = _source(team_id, channel_id, message_ts)
-        with self._transaction() as db:
-            row = db.execute("SELECT * FROM facts WHERE source=?", (source,)).fetchone()
             return _fact(row) if row else None
 
     def search(
