@@ -30,7 +30,7 @@ _SLUG_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 # Paths must be `/segment[/segment...]`, no `..`, no collision with core
 # Sandstorm routes. Explicit segments-only grammar.
 _PATH_PATTERN = re.compile(r"^/[A-Za-z0-9_\-]+(?:/[A-Za-z0-9_\-]+)*$")
-_RESERVED_PATH_PREFIXES = ("/query", "/runs", "/health", "/slack", "/webhooks")
+_RESERVED_PATH_PREFIXES = ("/query", "/runs", "/health", "/slack", "/webhooks", "/ag-ui")
 # Dotted placeholder with safe lookup path. Whitespace inside braces is OK.
 _TEMPLATE_PATTERN = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]+)*)\s*\}\}")
 

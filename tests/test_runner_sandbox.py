@@ -564,3 +564,81 @@ def test_missing_or_undeliverable_transient_context_fails_closed(sbx, caplog):
     assert "private context" not in caplog.text
     handle.wait.assert_not_awaited()
     sbx.kill.assert_awaited_once()
+
+
+def test_text_only_does_not_consult_project_integrations_or_reuse_a_session(sbx, monkeypatch):
+    config = {
+        "model": "sonnet",
+        "system_prompt": "private",
+        "system_prompt_append": "private",
+        "mcp_servers": {"x": {"command": "private"}},
+        "agents": {"x": {"prompt": "private"}},
+        "skills_dir": "private",
+        "template_skills": True,
+    }
+    monkeypatch.setattr(sandbox, "load_sandstorm_config", lambda: config)
+    monkeypatch.setattr(sandbox, "_build_agent_config", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(sandbox, "_load_skills_dir", MagicMock(side_effect=AssertionError))
+    monkeypatch.setenv("LINEAR_API_KEY", "private")
+    request = QueryRequest(
+        prompt="Just a question",
+        resume="previous",
+        files={"input.txt": "private"},
+        extra_skills={"custom": "private"},
+        allowed_tools=["Bash"],
+    )
+    request._channel_instructions = "private"
+    text = {
+        "type": "stream_event",
+        "event": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Hello"},
+        },
+    }
+
+    async def stream(on_stdout, on_stderr, **kwargs):
+        assert "stdin" not in kwargs and "background" not in kwargs
+        assert "LINEAR_API_KEY" not in kwargs["envs"]
+        await on_stderr("private")
+        for event in [
+            {"type": "user", "message": "private"},
+            {**text, "parent_tool_use_id": "private"},
+            {"type": "stream_event", "event": {"delta": {"type": "thinking_delta"}}},
+            {**text, "session_id": "private"},
+            {**json.loads(_RESULT), "result": "Hello", "session_id": "private"},
+        ]:
+            await on_stdout(json.dumps(event) + "\n")
+
+    sbx.run.side_effect = stream
+    callback = AsyncMock()
+    events = asyncio.run(
+        _collect(
+            request,
+            text_only=True,
+            keep_alive=True,
+            sandbox_id="old",
+            binary_files={"unused": b""},
+            approval_tools=["*"],
+            approve_tool=callback,
+        )
+    )
+    assert events == [text, {**json.loads(_RESULT), "result": "Hello"}]
+    sent = _read_config(sbx)
+    assert sent["text_only"] is sent["include_partial_messages"] is True
+    assert sent["prompt"] == request.prompt and sent["model"] == "sonnet"
+    assert sent["allowed_tools"] == [] and sent["max_turns"] == 1
+    assert "private" not in str(sent)
+    assert "resume" not in sent
+    callback.assert_not_awaited()
+    sandbox.AsyncSandbox.connect.assert_not_awaited()
+    sandbox._extract_generated_files.assert_not_awaited()
+    sbx.files.write_files.assert_awaited_once()
+    sbx.pause.assert_not_awaited()
+    sbx.kill.assert_awaited_once()
+
+
+def test_stateless_text_service_cannot_receive_slack_sources(sbx):
+    with pytest.raises(ValueError, match="Slack search"):
+        asyncio.run(_collect(text_only=True, transient_context="private"))
+    sandbox.AsyncSandbox.create.assert_not_awaited()

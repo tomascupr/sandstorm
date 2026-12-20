@@ -14,6 +14,18 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "ag-ui-protocol"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/57/92/d88fdc7f4648dc38d3d54c595066bb3e63a4c091884ffb2f98272c33eef8/ag_ui_protocol-1.0.0.tar.gz", hash = "sha256:cfebecef2e7bc942cc8a52d908a4ea86a98f631d2ffdc6ec5812bb843eac74fb", size = 30759, upload-time = "2026-09-17T18:31:19.448Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/b0/850be4576e6443dc575daa54188d8136ae2b2eca3f19e098e7a088fc9ebc/ag_ui_protocol-1.0.0-py3-none-any.whl", hash = "sha256:0058eaf0522201089d444e430fc35180bc8ad0222cae39e8568b313e8105d9e6", size = 36842, upload-time = "2026-09-17T18:31:18.471Z" },
+]
+
+[[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
 source = { registry = "https://pypi.org/simple" }
@@ -537,6 +549,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+agui = [
+    { name = "ag-ui-protocol" },
+]
 client = [
     { name = "httpx" },
     { name = "httpx-sse" },
@@ -568,6 +583,7 @@ telemetry = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ag-ui-protocol", marker = "extra == 'agui'", specifier = ">=1.0.0,<2" },
     { name = "aiohttp", marker = "extra == 'slack'", specifier = ">=3.14.5" },
     { name = "anthropic", marker = "extra == 'slack'", specifier = ">=2.23.0,<3" },
     { name = "click", specifier = ">=8.5.1" },
@@ -597,7 +613,7 @@ requires-dist = [
     { name = "sse-starlette", specifier = ">=4.0.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
 ]
-provides-extras = ["slack", "client", "dev", "telemetry"]
+provides-extras = ["slack", "client", "agui", "dev", "telemetry"]
 
 [[package]]
 name = "e2b"

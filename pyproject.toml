@@ -40,6 +40,7 @@ slack = [
     "pyyaml>=6.0.5",
 ]
 client = ["httpx>=0.29.0", "httpx-sse>=0.4.3"]
+agui = ["ag-ui-protocol>=1.0.0,<2"]
 dev = [
     "pytest>=9.2.0",
     "httpx>=0.29.0",

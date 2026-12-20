@@ -264,6 +264,28 @@ class _ApprovalBridge:
             await asyncio.gather(replies, command, return_exceptions=True)
 
 
+def _text_delta(event: dict) -> dict | None:
+    """Keep only top-level text, never thinking, tool arguments or a session ID."""
+    if event.get("type") != "stream_event" or event.get("parent_tool_use_id"):
+        return None
+    block = event.get("event")
+    if not isinstance(block, dict) or block.get("type") != "content_block_delta":
+        return None
+    delta = block.get("delta")
+    if not isinstance(delta, dict) or delta.get("type") != "text_delta":
+        return None
+    if not isinstance(delta.get("text"), str):
+        return None
+    return {
+        "type": "stream_event",
+        "event": {
+            "type": "content_block_delta",
+            "index": block["index"] if isinstance(block.get("index"), int) else 0,
+            "delta": {"type": "text_delta", "text": delta["text"]},
+        },
+    }
+
+
 async def _run_command(
     sbx: AsyncSandbox,
     envs: dict[str, str],
@@ -271,10 +293,13 @@ async def _run_command(
     emit: _Emit,
     approvals: _ApprovalBridge | None,
     transient_context: str | None,
+    text_only: bool,
 ) -> bool:
     """Frame E2B's arbitrary UTF-8 chunks as one complete SDK event per record."""
     pending = ""
     outcome = RunOutcome()
+    private = text_only or transient_context is not None
+    private_error = "Text response failed" if text_only else "Slack synthesis failed"
 
     async def on_stdout(chunk: str) -> None:
         nonlocal pending
@@ -283,14 +308,16 @@ async def _run_command(
         for record in records:
             if line := record.strip():
                 event = outcome.consume(line)
-                if transient_context is not None:
+                if private:
                     # The normal stream can contain replayed input, model
                     # diagnostics, and a session ID. None belong in this reply.
-                    if event.get("type") == "result" and not outcome.error:
+                    if text_only and (delta := _text_delta(event)):
+                        await emit(json.dumps(delta))
+                    elif event.get("type") == "result" and not outcome.error:
                         keys = ("type", "subtype", "result", "total_cost_usd", "num_turns")
                         await emit(json.dumps({key: event[key] for key in keys if key in event}))
                     elif event.get("type") in ("error", "result"):
-                        await emit('{"type":"error","error":"Slack synthesis failed"}')
+                        await emit(json.dumps({"type": "error", "error": private_error}))
                 elif event.get("type") == "approval_request":
                     if approvals:
                         await approvals.requests.put(event)
@@ -298,7 +325,7 @@ async def _run_command(
                     await emit(line)
 
     async def on_stderr(chunk: str) -> None:
-        if transient_context is None and (text := chunk.strip()):
+        if not private and (text := chunk.strip()):
             await emit(json.dumps({"type": "stderr", "data": text}))
 
     try:
@@ -313,15 +340,9 @@ async def _run_command(
         )
         if transient_context is not None:
             handle = await run(background=True, stdin=True)
-            try:
-                context = {"type": "transient_context", "context": transient_context}
-                await handle.send_stdin(json.dumps(context) + "\n")
-                await handle.wait()
-            except CommandExitException:
-                raise
-            except Exception:
-                # Transport exceptions may include the stdin payload.
-                raise RuntimeError("Slack synthesis failed") from None
+            context = {"type": "transient_context", "context": transient_context}
+            await handle.send_stdin(json.dumps(context) + "\n")
+            await handle.wait()
         elif approvals:
             handle = await run(background=True, stdin=True)
             await approvals.wait(handle)
@@ -333,9 +354,14 @@ async def _run_command(
         if pending.strip():
             await on_stdout("\n")
         if not outcome.error:
-            if transient_context is not None:
-                raise RuntimeError("Slack synthesis failed") from None
+            if private:
+                raise RuntimeError(private_error) from None
             raise
+    except Exception:
+        # Transport exceptions may include the stdin payload or diagnostics.
+        if private:
+            raise RuntimeError(private_error) from None
+        raise
     if pending.strip():
         await on_stdout("\n")
     if not outcome.received_result and not outcome.error:
@@ -371,7 +397,8 @@ async def _execute(
         )
 
     envs = _runner_env(request)
-    if transient_context is not None:
+    text_only = agent_config.get("text_only", False)
+    if text_only or transient_context is not None:
         envs.pop("LINEAR_API_KEY", None)
         envs["DISABLE_PROMPT_CACHING"] = "1"
         envs["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
@@ -391,7 +418,7 @@ async def _execute(
     )
 
     marker = None
-    if transient_context is None:
+    if not text_only and transient_context is None:
         try:
             marker = await _create_extraction_marker(sbx, request_id)
         except Exception:
@@ -409,7 +436,7 @@ async def _execute(
     ):
         try:
             if not await _run_command(
-                sbx, envs, agent_config["timeout"], emit, approvals, transient_context
+                sbx, envs, agent_config["timeout"], emit, approvals, transient_context, text_only
             ):
                 return False
         finally:
@@ -440,6 +467,7 @@ async def run_agent_in_sandbox(
     approve_tool: _ApproveTool | None = None,
     approval_tools: list[str] | None = None,
     transient_context: str | None = None,
+    text_only: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Yield one JSON record per event and retain only successfully paused sandbox IDs."""
     signal = cancellation_event(request_id)
@@ -450,9 +478,12 @@ async def run_agent_in_sandbox(
 
     config = load_sandstorm_config() or {}
     if transient_context is not None:
+        if text_only:
+            raise ValueError("Text-only turns cannot use Slack search context")
         if not isinstance(transient_context, str) or not transient_context.strip():
             raise ValueError("Missing transient Slack context")
-        # A synthesis turn can neither inherit nor produce an agent workspace.
+    if text_only or transient_context is not None:
+        # Stateless turns can neither inherit nor produce an agent workspace.
         # Remove integrations before resolving any MCP credentials or skills.
         keep_alive, sandbox_id, binary_files, approval_tools = False, None, None, None
         config = {**config, "mcp_servers": None, "agents": None, "template_skills": False}
@@ -466,13 +497,29 @@ async def run_agent_in_sandbox(
                 "extra_agents": None,
                 "extra_skills": None,
                 "output_format": {},
-                "include_partial_messages": False,
+                "include_partial_messages": text_only,
             }
         )
     disk_skills = _load_skills_dir(config["skills_dir"]) if config.get("skills_dir") else {}
-    agent_config, skills = _build_agent_config(request, config, disk_skills)
-    if transient_context is not None:
-        agent_config["ephemeral"] = True
+    if text_only:
+        # No project instructions, channel context, or memory lookup. Only
+        # server-side inference defaults apply to a stateless text request.
+        agent_config = {
+            "text_only": True,
+            "prompt": request.prompt,
+            "model": request.model or config.get("model"),
+            "timeout": request.timeout or config.get("timeout", 300),
+            "max_turns": 1,
+            "max_budget_usd": request.max_budget_usd,
+            "allowed_tools": [],
+            "has_skills": False,
+            "include_partial_messages": True,
+        }
+        skills = {}
+    else:
+        agent_config, skills = _build_agent_config(request, config, disk_skills)
+        if transient_context is not None:
+            agent_config["ephemeral"] = True
     approvals = None
     if approval_tools:
         agent_config["approval_tools"] = list(approval_tools)

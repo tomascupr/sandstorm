@@ -8,6 +8,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -24,6 +25,7 @@ from .memory import memory_store
 from .models import QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
+from .slack_routes import router as slack_router
 from .store import build_config_snapshot, run_store
 from .telemetry import (
     get_tracer,
@@ -264,13 +266,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount Slack events endpoint (requires `pip install "duvo-sandstorm[slack]"`)
-try:
-    from .slack_routes import router as slack_router
+app.include_router(slack_router)
 
-    app.include_router(slack_router)
-except ImportError:
-    pass
+if find_spec("ag_ui") is not None:
+    from .ag_ui import router as ag_ui_router
+
+    app.include_router(ag_ui_router)
 
 
 _DASHBOARD_HTML = (Path(__file__).parent / "dashboard.html").read_text()

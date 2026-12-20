@@ -31,6 +31,10 @@ export function query({ prompt, options }) {
     yield { type: "inspect", options, decisions };
     if (prompt === "truncated") return;
     if (prompt === "fail") throw new Error("SDK stopped");
+    if (prompt === "structured") {
+      yield { type: "result", subtype: "success", structured_output: {} };
+      return;
+    }
     yield { type: "result", subtype: prompt };
     throw new Error("No second turn expected");
   }
@@ -144,6 +148,24 @@ def test_unknown_result_is_terminal_without_a_second_sdk_error(tmp_path):
     _, event, status = _run(tmp_path, "error_new_subtype")
     assert event == {"type": "result", "subtype": "error_new_subtype"}
     assert status == 0
+
+
+@pytest.mark.parametrize(
+    "prompt, schema, success",
+    [("success", True, False), ("structured", True, True), ("success", False, True)],
+)
+def test_json_schema_success_requires_a_structured_result(tmp_path, prompt, schema, success):
+    output = {"type": "json_schema", "schema": {"type": "object"}} if schema else {}
+    _, event, _ = _run(tmp_path, prompt, output_format=output)
+    if success:
+        assert event["subtype"] == "success"
+        if schema:
+            assert event["structured_output"] == {}
+    else:
+        assert event["is_error"]
+        assert event["subtype"] == "error_max_structured_output_retries"
+        assert event["terminal_reason"] == "structured_output_retry_exhausted"
+        assert "result" not in event
 
 
 def test_bootstrap_installs_only_on_missing_or_stale_sdk(tmp_path):
@@ -333,3 +355,63 @@ def test_transient_context_is_one_turn_only_and_fails_closed(tmp_path, context):
     else:
         assert proc.returncode != 0
         assert json.loads(proc.stdout) == {"type": "error", "error": "Slack synthesis failed"}
+
+
+_TEXT_SDK = """
+import assert from "node:assert/strict";
+
+export function query({ prompt, options }) {
+  assert.equal(prompt, "Just a question");
+  assert.equal(options.persistSession, false);
+  assert.equal(options.settings.autoMemoryEnabled, false);
+  assert.equal(options.includePartialMessages, true);
+  assert.equal(options.maxTurns, 1);
+  assert.deepEqual(options.tools, []);
+  assert.deepEqual(options.settingSources, []);
+  for (const key of ["systemPrompt", "mcpServers", "agents", "resume", "skills", "outputFormat"]) {
+    assert.ok(!(key in options));
+  }
+  async function* events() {
+    yield { type: "user", message: prompt };
+    const event = { type: "content_block_delta", index: 0 };
+    yield { type: "stream_event", event: { ...event, delta: { type: "thinking_delta" } } };
+    event.delta = { type: "text_delta", text: "Hello" };
+    yield { type: "stream_event", event, parent_tool_use_id: "hidden" };
+    yield { type: "stream_event", event, session_id: "hidden" };
+    yield { type: "result", subtype: "success", result: "Hello", session_id: "hidden" };
+  }
+  const session = events();
+  session.close = () => {};
+  return session;
+}
+"""
+
+
+def test_text_only_runner_streams_only_the_answer_without_slack_or_project_prompts(tmp_path):
+    _prepare(
+        tmp_path,
+        _TEXT_SDK,
+        prompt="Just a question",
+        text_only=True,
+        system_prompt="Workspace instructions",
+        resume="previous",
+        has_skills=True,
+        allowed_tools=["Bash", "Skill"],
+        approval_tools=["*"],
+        agents={"example": {}},
+        mcp_servers={"example": {}},
+        output_format={"type": "json_schema"},
+    )
+    proc = subprocess.run(
+        ["node", "runner.mjs"],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+    delta, result = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert delta["event"]["delta"] == {"type": "text_delta", "text": "Hello"}
+    assert result == {"type": "result", "subtype": "success", "result": "Hello"}
+    assert "hidden" not in proc.stdout

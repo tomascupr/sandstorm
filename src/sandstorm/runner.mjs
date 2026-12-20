@@ -17,7 +17,10 @@ const config = JSON.parse(readFileSync(configPath, "utf8"));
 // in the paused filesystem or leave it available to file-reading tools.
 unlinkSync(configPath);
 
-const ephemeral = config.ephemeral === true;
+const synthesis = config.ephemeral === true;
+const textOnly = config.text_only === true;
+const ephemeral = synthesis || textOnly;
+const privateError = textOnly ? "Text response failed" : "Slack synthesis failed";
 const options = {
   cwd: config.cwd || "/home/user",
   // Sandstorm installs skills under ~/.claude. Uploaded project files must
@@ -42,12 +45,17 @@ const fieldMap = {
   max_budget_usd: "maxBudgetUsd",
 };
 for (const [src, dst] of Object.entries(fieldMap)) {
-  if (ephemeral && !["model", "system_prompt", "max_turns", "max_budget_usd"].includes(src)) continue;
+  if (ephemeral && !["model", "max_turns", "max_budget_usd"].includes(src)) continue;
   if (config[src] !== undefined && config[src] !== null) options[dst] = config[src];
 }
 if (ephemeral) {
   options.persistSession = false;
   options.settings = { autoMemoryEnabled: false };
+  if (synthesis && config.system_prompt) options.systemPrompt = config.system_prompt;
+  if (textOnly) {
+    options.includePartialMessages = true;
+    options.maxTurns = 1;
+  }
 }
 
 const rules = ephemeral ? [] : config.allowed_tools;
@@ -200,19 +208,46 @@ async function synthesisPrompt() {
   }
 }
 
+// Some SDK versions return prose as a success after exhausting schema
+// retries. Keep usage metadata but never publish that fallback as valid.
+function checkedMessage(message) {
+  if (message.type !== "result" || message.subtype !== "success" || message.is_error ||
+      options.outputFormat?.type !== "json_schema" || message.structured_output != null) {
+    return message;
+  }
+  const { result, structured_output, ...metadata } = message;
+  return {
+    ...metadata,
+    subtype: "error_max_structured_output_retries",
+    terminal_reason: "structured_output_retry_exhausted",
+    is_error: true,
+    errors: ["The agent did not return the required structured output."],
+  };
+}
+
 let session;
 let receivedResult = false;
 try {
-  const prompt = ephemeral ? await synthesisPrompt() : config.prompt;
+  const prompt = synthesis ? await synthesisPrompt() : config.prompt;
   session = query({ prompt, options });
   for await (const message of session) {
-    if (!ephemeral) await emit(message);
+    if (textOnly && message.type === "stream_event" && !message.parent_tool_use_id) {
+      const { type, index, delta } = message.event;
+      if (type === "content_block_delta" && delta?.type === "text_delta") {
+        await emit({
+          type: "stream_event",
+          event: { type, index, delta: { type: delta.type, text: delta.text } },
+        });
+      }
+    } else if (!ephemeral) {
+      await emit(checkedMessage(message));
+    }
     // Each invocation is one turn. Iterating past a failed result can
     // raise the same SDK error again.
     if (message.type === "result") {
       if (ephemeral) {
         const { type, subtype, result, is_error, total_cost_usd, num_turns } = message;
-        if (is_error || subtype !== "success") throw new Error("Slack synthesis failed");
+        if (is_error || subtype !== "success") throw new Error(privateError);
         await emit({ type, subtype, result, total_cost_usd, num_turns });
       }
       receivedResult = true;
@@ -222,13 +257,13 @@ try {
   if (!receivedResult) throw new Error("Agent stopped without a result");
 } catch (err) {
   if (!receivedResult) {
-    const error = ephemeral ? "Slack synthesis failed" : err instanceof Error ? err.message : String(err);
+    const error = ephemeral ? privateError : err instanceof Error ? err.message : String(err);
     await emit({ type: "error", error });
     process.exitCode = 1;
   }
 } finally {
   input?.close();
   // Closing readline from a line handler can leave the E2B pipe referenced.
-  if (input || ephemeral) process.stdin.destroy();
+  if (input || synthesis) process.stdin.destroy();
   session?.close();
 }
