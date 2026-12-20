@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 import time
+import urllib.request
 import uuid
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
@@ -333,16 +334,12 @@ async def health(deep: bool = Query(False, description="Run deep health checks")
     result["checks"]["anthropic_api_key"] = bool(os.environ.get("ANTHROPIC_API_KEY"))
     result["checks"]["e2b_api_key"] = bool(os.environ.get("E2B_API_KEY"))
 
-    # Check E2B API reachability
-    try:
-        import asyncio
-        import urllib.request
+    def check_e2b() -> None:
+        with urllib.request.urlopen("https://api.e2b.dev/health", timeout=5):
+            pass
 
-        req = urllib.request.Request(
-            "https://api.e2b.dev/health",
-            method="GET",
-        )
-        await asyncio.to_thread(urllib.request.urlopen, req, timeout=5)
+    try:
+        await asyncio.to_thread(check_e2b)
         result["checks"]["e2b_api"] = True
     except Exception:
         result["checks"]["e2b_api"] = False

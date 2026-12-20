@@ -1,12 +1,24 @@
 """Tests for the `ds doctor` preflight."""
 
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from click.testing import CliRunner
 
 from sandstorm.cli import cli
-from sandstorm.doctor import run_checks
+from sandstorm.doctor import _probe_e2b, run_checks
+
+
+def test_e2b_preflight_fetches_a_page_to_validate_credentials():
+    from e2b import AuthenticationException
+
+    with patch("e2b.AsyncSandbox.list") as listing:
+        page = AsyncMock(side_effect=[AuthenticationException("invalid"), []])
+        listing.return_value.next_items = page
+        assert asyncio.run(_probe_e2b("invalid")) == (False, "invalid API key (401)")
+        assert asyncio.run(_probe_e2b("valid")) == (True, "OK")
+        listing.assert_called_with(api_key="valid", limit=1)
+        assert page.await_count == 2
 
 
 def _clear_provider_env(monkeypatch):
