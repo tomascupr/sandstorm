@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from .brain import Fact
 from .slack_access import full_member, is_admin
-from .slack_blocks import button, plain, section
+from .slack_blocks import button, open_modal, plain, section, update_modal
 from .slack_brain import MAX_SOURCES, SlackBrain
 from .slack_decisions import decision_buttons
 from .slack_search import sensitive, source_blocks
@@ -180,32 +180,13 @@ async def _command(brain: SlackBrain, client, command: dict) -> dict:
     return {"text": "Company brain", "blocks": [*blocks, section(_HELP)]}
 
 
-async def _update(client, view: dict, replacement: dict) -> None:
-    """Never publish a private result to a channel if a modal expired or was closed."""
-    if not view.get("id"):
-        return
-    try:
-        await client.views_update(view_id=view["id"], hash=view.get("hash"), view=replacement)
-    except Exception:
-        logger.info("Slack could not update a private company brain view")
-
-
 async def review_notice(client, view: dict, *, started: bool) -> None:
     text = (
         "I started the review in a direct message. Open Messages to follow along."
         if started
         else "I couldn't start this review. Try /brain in a direct message."
     )
-    await _update(client, view, _modal([section(text)]))
-
-
-async def _open(client, body: dict, loading: dict) -> dict | None:
-    try:
-        result = await client.views_open(trigger_id=body["trigger_id"], view=loading)
-        return result["view"]
-    except Exception:
-        logger.info("Slack could not open a private company brain view")
-        return None
+    await update_modal(client, view, _modal([section(text)]))
 
 
 def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
@@ -232,7 +213,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
             target = {"id": body["view"]["id"]}
         else:
             await ack()
-            target = await _open(client, body, loading)
+            target = await open_modal(client, body, loading)
             if not target:
                 return
         try:
@@ -245,7 +226,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
                     view = _form(_SEARCH, blocks or [section(_EMPTY)])
         except Exception:
             view = _form(_SEARCH, [section(_UNAVAILABLE)])
-        await _update(client, target, view)
+        await update_modal(client, target, view)
 
     @app.action("sandstorm_brain_correct")
     @app.action("sandstorm_brain_forget")
@@ -256,7 +237,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
         target = body.get("view") or {}
         if edit and not target:
             # Use Slack's short-lived trigger immediately, before making any other API calls.
-            target = await _open(client, body, _modal([section("Checking the source…")]))
+            target = await open_modal(client, body, _modal([section("Checking the source…")]))
             if not target:
                 if body.get("response_url"):
                     await respond(
@@ -272,7 +253,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
                     if edit:
                         sources = await brain.verified(client, fact.team_id, [fact])
                         if sources:
-                            await _update(
+                            await update_modal(
                                 client,
                                 target,
                                 _form(_CORRECT, await source_blocks(client, sources), value=value),
@@ -283,7 +264,7 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
         except Exception:
             status = _UNAVAILABLE
         if target:
-            await _update(client, target, _modal([section(status)]))
+            await update_modal(client, target, _modal([section(status)]))
         elif body.get("response_url"):
             await respond(text=status, response_type="ephemeral", replace_original=True)
 
@@ -306,4 +287,4 @@ def register_brain(app: AsyncApp, brain: SlackBrain) -> None:
                     status = await _change(brain, client, user, fact, correction=text)
         except Exception:
             status = _UNAVAILABLE
-        await _update(client, {"id": view["id"]}, _modal([section(status)]))
+        await update_modal(client, {"id": view["id"]}, _modal([section(status)]))
