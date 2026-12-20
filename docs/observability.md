@@ -1,111 +1,106 @@
 # Observability
 
-Sandstorm exports OpenTelemetry spans for every `/query` request, every
-SDK message, every tool call, and every cost event. Point any OTel-compatible
-backend at it and you get a full trace tree of what the agent did, what
-it cost, and how long each step took.
-
-Nothing is tied to Anthropic's console. Your runtime traces stay in your
-infra.
+Sandstorm can send traces, metrics and Python logs to an OpenTelemetry collector.
+Telemetry is off by default. Choose a destination you trust with run metadata,
+log messages and exception details.
 
 ## Enable
 
-```bash
-pip install "duvo-sandstorm[telemetry]"
-```
+Install the telemetry extra with `pip install "duvo-sandstorm[telemetry]"`.
+For a source checkout, use `uv sync --extra telemetry` and include the other
+extras you need. Set these variables in the server's environment or `.env`
+before startup.
 
-Set the env vars in `.env` (or your container's env):
-
-```bash
+```dotenv
 SANDSTORM_TELEMETRY=1
-OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example.com
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20XXX
 OTEL_SERVICE_NAME=sandstorm
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 ```
 
-Sandstorm uses OTLP/HTTP by default. Switch to OTLP/gRPC by setting
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`.
+Sandstorm defaults to OTLP/gRPC. For an HTTP collector, set
+`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` and use its base URL, typically
+`http://localhost:4318`. The [HTTP exporters](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
+append `/v1/traces`, `/v1/metrics` and `/v1/logs` automatically. If you set a
+signal-specific endpoint such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, supply
+the full path instead.
 
-## Langfuse
+Use `OTEL_EXPORTER_OTLP_HEADERS` for collector authentication. Keep the header
+value in your environment or secret manager. Set any of `OTEL_TRACES_EXPORTER`,
+`OTEL_METRICS_EXPORTER` or `OTEL_LOGS_EXPORTER` to `none` to disable export of
+that signal. Sandstorm supports OTLP export for enabled signals.
 
-[Langfuse](https://langfuse.com) is the most popular OSS option for agent
-observability. Point sandstorm at its OTel ingest endpoint:
+## Direct export to a tracing service
 
-```bash
-# Hosted
+For a service that only accepts traces, start with these settings and add one
+of the destinations below. To retain logs and metrics, use a collector that
+routes the signals to separate destinations.
+
+```dotenv
+SANDSTORM_TELEMETRY=1
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_METRICS_EXPORTER=none
+OTEL_LOGS_EXPORTER=none
+```
+
+### Langfuse
+
+This example uses [Langfuse's EU endpoint](https://langfuse.com/integrations/native/opentelemetry).
+Replace `BASE64_CREDENTIALS` with the base64 encoding of `public_key:secret_key`
+without a trailing newline. For a local Langfuse instance use
+`http://localhost:3000/api/public/otel`.
+
+```dotenv
 OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20$(echo -n pk-...:sk-... | base64)
-OTEL_SERVICE_NAME=sandstorm
-SANDSTORM_TELEMETRY=1
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20BASE64_CREDENTIALS,x-langfuse-ingestion-version=4
 ```
 
-Or run Langfuse locally alongside sandstorm:
+### Phoenix / Arize
 
-```bash
-docker compose -f deploy/docker-compose.langfuse.yml up
+For a [local Phoenix server](https://arize.com/docs/phoenix/self-hosting/configuration),
+use the HTTP base URL.
+
+```dotenv
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:6006
 ```
 
-Open <http://localhost:3000> to see traces, costs, and the full span tree
-for each run.
+### LangSmith
 
-## Phoenix / Arize
+[Create an agent in LangSmith](https://docs.langchain.com/langsmith/trace-with-opentelemetry)
+and replace the API key, agent ID and environment. This example uses the GCP US
+endpoint.
 
-[Phoenix](https://arize.com/docs/phoenix) is Arize's OSS agent tracing tool.
-Same pattern. Phoenix speaks OTLP:
-
-```bash
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:6006/v1/traces
-OTEL_SERVICE_NAME=sandstorm
-SANDSTORM_TELEMETRY=1
-```
-
-Run Phoenix with `pip install arize-phoenix && phoenix serve`.
-
-## Langsmith
-
-[LangSmith](https://smith.langchain.com) also accepts OTLP traces:
-
-```bash
+```dotenv
 OTEL_EXPORTER_OTLP_ENDPOINT=https://api.smith.langchain.com/otel
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<LANGSMITH_API_KEY>,Langsmith-Project=sandstorm
-OTEL_SERVICE_NAME=sandstorm
-SANDSTORM_TELEMETRY=1
+OTEL_EXPORTER_OTLP_HEADERS=x-api-key=YOUR_KEY,Langsmith-Agent-Id=sandstorm,Langsmith-Agent-Environment=local
 ```
 
 ## What gets traced
 
-Each `/query` request produces one root span (`query`) with child spans for:
+The API instruments FastAPI requests. A `POST /query` run has a `query`
+span. Runtime spans include `sandbox.create` for cold starts, `agent.execute`
+for agent execution and `sandbox.cleanup` for teardown. E2B lifecycle webhooks
+get a separate `webhook.e2b` span. The [run history](api.md#get-runs) carries
+cost and turn counts.
 
-- `sandbox.create`: E2B cold-start latency
-- `agent.execute`: runner.mjs lifetime, model, has_skills
-- `webhook.e2b`: incoming E2B lifecycle events
+Sandstorm emits the following metric names before any backend-specific
+translation.
 
-Counters exported alongside:
+- `sandstorm.requests`, `sandstorm.request.duration`, `sandstorm.errors`
+- `sandstorm.sandbox.creation.duration`, `sandstorm.sandboxes.active`
+- `sandstorm.agent.execution.duration`, `sandstorm.queue.drops`, `sandstorm.webhook.events`
 
-- `sandstorm.requests_total{model,status}`
-- `sandstorm.request_duration_seconds{model}`
-- `sandstorm.errors_total{error_type}`
-- `sandstorm.sandbox_creation_seconds{template}`
-- `sandstorm.sandboxes_active`
-- `sandstorm.queue_drops_total`
-- `sandstorm.webhook_events_total{event_type}`
+## Verify the connection
 
-## Verifying
+Start the API with `ds serve --host 127.0.0.1`, then run
+`curl http://127.0.0.1:8000/health`. Look for a `GET /health` server span
+in the configured service after the exporter flushes. This check needs no model
+call or sandbox. A real [API query](api.md#post-query) adds execution spans
+and may incur provider charges.
 
-After configuring, run:
+If nothing appears, check the startup log for an OpenTelemetry import warning,
+then verify the protocol, credentials and endpoint path. `ds doctor` probes
+the base URL when configured. A reachable URL alone cannot confirm successful
+OTLP ingestion.
 
-```bash
-ds doctor
-```
-
-The doctor output includes an `OTel endpoint` row that probes reachability.
-
-Then send a test query:
-
-```bash
-ds "say hello"
-```
-
-A span named `query` should appear in your backend within a few seconds.
-If nothing shows up, check `OTEL_EXPORTER_OTLP_ENDPOINT` and that your
-`SANDSTORM_TELEMETRY=1` is set in the same environment sandstorm is running in.
+From a source checkout, `uv run --extra dev --extra telemetry pytest tests/test_telemetry.py`
+checks both protocols with in-memory exporters.

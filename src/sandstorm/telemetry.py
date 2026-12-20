@@ -60,46 +60,54 @@ def _is_enabled() -> bool:
     return os.environ.get("SANDSTORM_TELEMETRY", "").strip() == "1"
 
 
+def _export_enabled(signal: str) -> bool:
+    return os.environ.get(f"OTEL_{signal}_EXPORTER", "otlp").strip().lower() != "none"
+
+
 # ── Initialisation ──────────────────────────────────────────────────────────
 
 
-def init(app: FastAPI | None = None) -> None:
-    """Initialise OpenTelemetry providers and instrument FastAPI.
+def _otlp_exporters(protocol: str):
+    """Load exporters lazily so Sandstorm runs without the telemetry extra."""
+    if protocol == "http/protobuf":
+        from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    else:
+        from opentelemetry.exporter.otlp.proto.grpc.log_exporter import OTLPLogExporter
+        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 
-    All OTel imports live inside this function so the module is safe to import
-    even when the ``telemetry`` extra is not installed.
-    """
+    return OTLPSpanExporter, OTLPMetricExporter, OTLPLogExporter
+
+
+def init(app: FastAPI | None = None) -> None:
+    """Initialise OpenTelemetry providers once and instrument FastAPI."""
     global _ENABLED, _tracer  # noqa: PLW0603
     global _request_counter, _request_duration  # noqa: PLW0603
     global _sandbox_creation_duration, _agent_execution_duration  # noqa: PLW0603
     global _active_sandboxes, _error_counter, _queue_drop_counter  # noqa: PLW0603
     global _webhook_event_counter  # noqa: PLW0603
 
-    if not _is_enabled():
+    if _ENABLED or not _is_enabled():
         return
 
+    protocol = os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     try:
-        from opentelemetry import metrics, trace  # type: ignore[reportMissingImports]
-        from opentelemetry.sdk._logs import (  # type: ignore[reportMissingImports]
-            LoggerProvider,
-            LoggingHandler,
-        )
-        from opentelemetry.sdk._logs.export import (  # type: ignore[reportMissingImports]
-            BatchLogRecordProcessor,
-        )
-        from opentelemetry.sdk.metrics import MeterProvider  # type: ignore[reportMissingImports]
-        from opentelemetry.sdk.metrics.export import (  # type: ignore[reportMissingImports]
-            PeriodicExportingMetricReader,
-        )
-        from opentelemetry.sdk.resources import Resource  # type: ignore[reportMissingImports]
-        from opentelemetry.sdk.trace import TracerProvider  # type: ignore[reportMissingImports]
-        from opentelemetry.sdk.trace.export import (  # type: ignore[reportMissingImports]
-            BatchSpanProcessor,
-        )
-    except ImportError:
+        from opentelemetry import metrics, trace
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        OTLPSpanExporter, OTLPMetricExporter, OTLPLogExporter = _otlp_exporters(protocol)
+    except ImportError as exc:
         logger.warning(
-            "SANDSTORM_TELEMETRY=1 but OpenTelemetry packages are not installed. "
-            "Install with: uv sync --extra telemetry"
+            "OpenTelemetry unavailable (%s). Install with: uv sync --extra telemetry", exc
         )
         return
 
@@ -107,49 +115,29 @@ def init(app: FastAPI | None = None) -> None:
 
     resource = Resource.create(
         {
-            "service.name": "sandstorm",
+            "service.name": os.environ.get("OTEL_SERVICE_NAME") or "sandstorm",
             "service.version": __version__,
         }
     )
 
-    # ── Exporter selection (gRPC default, HTTP/protobuf alt) ────────────
-    protocol = os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-    if protocol == "http/protobuf":
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import (  # type: ignore[reportMissingImports]
-            OTLPLogExporter,
-        )
-        from opentelemetry.exporter.otlp.proto.http.metric_exporter import (  # type: ignore[reportMissingImports]
-            OTLPMetricExporter,
-        )
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (  # type: ignore[reportMissingImports]
-            OTLPSpanExporter,
-        )
-    else:
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (  # type: ignore[reportMissingImports]
-            OTLPLogExporter,
-        )
-        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (  # type: ignore[reportMissingImports]
-            OTLPMetricExporter,
-        )
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (  # type: ignore[reportMissingImports]
-            OTLPSpanExporter,
-        )
-
     # ── Traces ──────────────────────────────────────────────────────────
-    tracer_provider = TracerProvider(resource=resource)
-    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
-    trace.set_tracer_provider(tracer_provider)
+    if _export_enabled("TRACES"):
+        tracer_provider = TracerProvider(resource=resource)
+        tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+        trace.set_tracer_provider(tracer_provider)
 
     # ── Metrics ─────────────────────────────────────────────────────────
-    metric_reader = PeriodicExportingMetricReader(OTLPMetricExporter())
-    meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
-    metrics.set_meter_provider(meter_provider)
+    if _export_enabled("METRICS"):
+        metric_reader = PeriodicExportingMetricReader(OTLPMetricExporter())
+        meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
+        metrics.set_meter_provider(meter_provider)
 
     # ── Logs bridge ─────────────────────────────────────────────────────
-    log_provider = LoggerProvider(resource=resource)
-    log_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
-    handler = LoggingHandler(level=logging.NOTSET, logger_provider=log_provider)
-    logging.getLogger().addHandler(handler)
+    if _export_enabled("LOGS"):
+        log_provider = LoggerProvider(resource=resource)
+        log_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
+        handler = LoggingHandler(level=logging.NOTSET, logger_provider=log_provider)
+        logging.getLogger().addHandler(handler)
 
     # ── FastAPI auto-instrumentation ────────────────────────────────────
     if app is not None:

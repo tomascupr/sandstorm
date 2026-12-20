@@ -4,8 +4,10 @@ Disabled-state tests always run (no OTel packages required).
 Enabled-state tests are skipped when OTel is not installed.
 """
 
-import importlib
-import warnings
+import builtins
+import io
+import logging
+from unittest.mock import Mock
 
 import pytest
 
@@ -73,14 +75,10 @@ class TestDisabledState:
 
 
 class TestMissingPackages:
-    def test_warns_when_enabled_but_packages_missing(self, monkeypatch):
+    def test_warns_when_enabled_but_packages_missing(self, monkeypatch, caplog):
         monkeypatch.setenv("SANDSTORM_TELEMETRY", "1")
         # Temporarily hide OTel packages
-        real_import = (
-            __builtins__.__import__
-            if hasattr(__builtins__, "__import__")
-            else importlib.__import__
-        )
+        real_import = builtins.__import__
 
         def mock_import(name, *args, **kwargs):
             if name.startswith("opentelemetry"):
@@ -89,10 +87,10 @@ class TestMissingPackages:
 
         monkeypatch.setattr("builtins.__import__", mock_import)
 
-        with warnings.catch_warnings(record=True):
-            telemetry_mod.init()
+        telemetry_mod.init()
 
         assert telemetry_mod._ENABLED is False
+        assert "uv sync --extra telemetry" in caplog.text
 
 
 # ── Enabled state (skip when OTel not installed) ────────────────────────────
@@ -100,12 +98,110 @@ class TestMissingPackages:
 
 class TestEnabledState:
     @pytest.fixture(autouse=True)
-    def _require_otel(self):
+    def local_exporters(self, monkeypatch):
+        """Use SDK processors without network I/O or process-wide providers."""
         pytest.importorskip("opentelemetry.sdk")
+        from opentelemetry import metrics, trace
+        from opentelemetry.sdk import logs
+        from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter
+        from opentelemetry.sdk.metrics.export import ConsoleMetricExporter
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-    @pytest.fixture(autouse=True)
-    def _enable_telemetry(self, monkeypatch):
         monkeypatch.setenv("SANDSTORM_TELEMETRY", "1")
+        monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
+        for signal in ("LOGS", "METRICS", "TRACES"):
+            monkeypatch.delenv(f"OTEL_{signal}_EXPORTER", raising=False)
+        monkeypatch.setattr(logging.getLogger(), "handlers", logging.getLogger().handlers.copy())
+        providers = []
+
+        def capture_tracer(provider):
+            providers.append(provider)
+            monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+
+        def capture_meter(provider):
+            providers.append(provider)
+            monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
+
+        logger_provider = logs.LoggerProvider
+
+        def capture_logger(**kwargs):
+            provider = logger_provider(**kwargs)
+            providers.append(provider)
+            return provider
+
+        monkeypatch.setattr(logs, "LoggerProvider", capture_logger)
+        monkeypatch.setattr(trace, "set_tracer_provider", capture_tracer)
+        monkeypatch.setattr(metrics, "set_meter_provider", capture_meter)
+
+        spans = InMemorySpanExporter()
+        measurements = io.StringIO()
+        records = InMemoryLogRecordExporter()
+        real_exporters = telemetry_mod._otlp_exporters
+
+        def offline_exporters(protocol):
+            classes = real_exporters(protocol)
+            transport = "http" if protocol == "http/protobuf" else "grpc"
+            assert all(f".proto.{transport}." in cls.__module__ for cls in classes)
+            return lambda: spans, lambda: ConsoleMetricExporter(out=measurements), lambda: records
+
+        monkeypatch.setattr(telemetry_mod, "_otlp_exporters", Mock(side_effect=offline_exporters))
+        try:
+            yield providers, spans, measurements, records
+        finally:
+            for provider in providers:
+                provider.shutdown()
+
+    @pytest.mark.parametrize("protocol", [None, "http/protobuf"])
+    def test_export_signals(self, monkeypatch, protocol, local_exporters):
+        if protocol:
+            monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+        monkeypatch.setenv("OTEL_SERVICE_NAME", "test-service")
+        providers, spans, measurements, records = local_exporters
+        telemetry_mod.init()
+        telemetry_mod.init()
+        telemetry_mod._otlp_exporters.assert_called_once_with(protocol or "grpc")
+        assert len(providers) == 3
+        with telemetry_mod.get_tracer().start_as_current_span("test-request"):
+            logging.getLogger("sandstorm.test").warning("test-log")
+            telemetry_mod.record_request()
+        for provider in providers:
+            provider.force_flush()
+        (span,) = spans.get_finished_spans()
+        assert span.name == "test-request"
+        assert span.resource.attributes["service.name"] == "test-service"
+        assert "sandstorm.requests" in measurements.getvalue()
+        logs = [
+            r.log_record for r in records.get_finished_logs() if r.log_record.body == "test-log"
+        ]
+        assert len(logs) == 1
+        assert logs[0].trace_id == span.context.trace_id
+
+    def test_trace_only_destination(self, monkeypatch, local_exporters):
+        monkeypatch.setenv("OTEL_METRICS_EXPORTER", "none")
+        monkeypatch.setenv("OTEL_LOGS_EXPORTER", "none")
+        providers, spans, measurements, records = local_exporters
+        handlers = logging.getLogger().handlers.copy()
+        telemetry_mod.init()
+        assert logging.getLogger().handlers == handlers
+        with telemetry_mod.get_tracer().start_as_current_span("trace-only"):
+            logging.getLogger("sandstorm.test").warning("local log")
+            telemetry_mod.record_request()
+        (provider,) = providers
+        provider.force_flush()
+        assert len(spans.get_finished_spans()) == 1
+        assert not records.get_finished_logs()
+        assert not measurements.getvalue()
+
+    def test_trace_export_disabled(self, monkeypatch, local_exporters):
+        monkeypatch.setenv("OTEL_TRACES_EXPORTER", "none")
+        providers, spans, measurements, _ = local_exporters
+        telemetry_mod.init()
+        with telemetry_mod.get_tracer().start_as_current_span("local"):
+            telemetry_mod.record_request()
+        for provider in providers:
+            provider.force_flush()
+        assert not spans.get_finished_spans()
+        assert "sandstorm.requests" in measurements.getvalue()
 
     def test_init_sets_enabled(self):
         telemetry_mod.init()

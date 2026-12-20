@@ -227,7 +227,6 @@ def _auto_deregister_webhook(webhook_id: str | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    telemetry.init(app)
     try:
         load_api_keys()
     except ValueError as e:
@@ -251,6 +250,7 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+telemetry.init(app)
 
 cors_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",")]
 

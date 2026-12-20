@@ -8,6 +8,8 @@ build/
 .env
 CLAUDE.md
 *.lock
+!uv.lock
+node_modules/
 .vercel
 
 # GCP service account keys

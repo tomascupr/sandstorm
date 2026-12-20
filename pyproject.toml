@@ -7,14 +7,14 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.115.0",
-    "uvicorn[standard]>=0.34.0",
-    "e2b>=2.20.0,<3.0.0",
-    "sse-starlette>=2.2.0",
-    "pydantic>=2.10.0",
-    "python-dotenv>=1.0.0",
-    "click>=8.0.0",
-    "croniter>=2.0.0",
+    "fastapi>=0.168.3",
+    "uvicorn[standard]>=0.58.0",
+    "e2b>=2.68.0,<3",
+    "sse-starlette>=4.0.1",
+    "pydantic>=2.14.4,<3",
+    "python-dotenv>=1.2.4",
+    "click>=8.5.1",
+    "croniter>=8.0.0",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -25,35 +25,41 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Libraries",
     "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
 slack = [
-    "slack-bolt>=1.28.0",
-    "slack-sdk>=3.34.0",
-    "aiohttp>=3.9.0",
+    "anthropic>=2.23.0,<3",
+    "slack-bolt>=1.31.2,<2",
+    "slack-sdk>=3.53.0,<4",
+    "aiohttp>=3.14.5",
+    "pyyaml>=6.0.5",
 ]
-client = ["httpx>=0.27", "httpx-sse>=0.4"]
+client = ["httpx>=0.29.0", "httpx-sse>=0.4.3"]
 dev = [
-    "pytest>=8.0",
-    "httpx>=0.27",
-    "httpx-sse>=0.4",
-    "ruff>=0.8.6",
-    "pyright>=1.1.0",
-    "pre-commit>=4.0.0",
+    "pytest>=9.2.0",
+    "httpx>=0.29.0",
+    "httpx-sse>=0.4.3",
+    "httpx2>=2.18.1",
+    "ruff>=0.17.8",
+    "pyright>=1.1.414",
+    "pre-commit>=4.7.0",
 ]
 telemetry = [
-    "opentelemetry-api>=1.30.0",
-    "opentelemetry-sdk>=1.30.0",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.30.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.30.0",
-    "opentelemetry-instrumentation-fastapi>=0.51b0",
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-instrumentation-fastapi>=0.67b2",
+    "opentelemetry-instrumentation-logging>=0.67b2",
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
