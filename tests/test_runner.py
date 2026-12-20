@@ -168,27 +168,66 @@ def test_json_schema_success_requires_a_structured_result(tmp_path, prompt, sche
         assert "result" not in event
 
 
-def test_bootstrap_installs_only_on_missing_or_stale_sdk(tmp_path):
-    # Exercise the actual shell used by old templates, without network access.
-    package = tmp_path / "node_modules" / "@anthropic-ai" / "claude-agent-sdk"
-    package.mkdir(parents=True)
+def test_bootstrap_checks_the_sdk_resolved_binary_and_repairs_partial_installs(tmp_path):
+    # Emulate pnpm's nested dependency layout. The launcher must run the CLI,
+    # not just see a valid SDK package.json or find a system-wide executable.
+    sdk = "@anthropic-ai/claude-agent-sdk"
+    package = tmp_path / "node_modules" / sdk
     launcher = tmp_path / "corepack"
-    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> calls\n')
+    launcher.write_text(
+        """#!/bin/sh
+set -eu
+printf '%s\\n' "$@" >> calls
+for arg do
+    case "$arg" in
+        @anthropic-ai/claude-agent-sdk@*) sdk=node_modules/${arg%@*}; version=${arg##*@} ;;
+        @anthropic-ai/claude-agent-sdk-*@*) target=${arg%@*} ;;
+    esac
+done
+native=$sdk/node_modules/$target
+mkdir -p "$native"
+touch "$sdk/index.js"
+printf '{"version":"%s","claudeCodeVersion":"2.1.test"}' "$version" > "$sdk/package.json"
+printf '{"version":"%s"}' "$version" > "$native/package.json"
+printf '%s\\n' '#!/bin/sh' 'test "$1" = --version || exit 1' 'echo "2.1.test (Claude Code)"' \\
+    > "$native/claude"
+chmod 700 "$native/claude"
+"""
+    )
     launcher.chmod(0o700)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
-    for version in [None, "0.2.112", sandbox.SDK_VERSION]:
-        if version:
-            (package / "package.json").write_text(json.dumps({"version": version}))
-        subprocess.run(
+
+    def bootstrap(check=True):
+        return subprocess.run(
             ["/bin/sh", "-c", sandbox.INSTALL_SDK.replace(sandbox.RUNNER_DIR, ".")],
             cwd=tmp_path,
             env=env,
-            check=True,
+            check=check,
+            capture_output=True,
             timeout=10,
         )
+
+    bootstrap()
+    bootstrap()  # A fully working installation does not invoke pnpm again.
+    (package / "package.json").write_text('{"version":"0.2.112"}')
+    bootstrap()
+    [binary] = package.rglob("claude")
+    binary.unlink()
+    bootstrap()
+    binary.write_text('#!/bin/sh\necho "wrong binary"\n')
+    bootstrap()
+    bootstrap()
     calls = (tmp_path / "calls").read_text().splitlines()
-    assert calls.count(f"@anthropic-ai/claude-agent-sdk@{sandbox.SDK_VERSION}") == 2
-    assert calls.count("--ignore-scripts") == 2
+    assert calls.count(f"{sdk}@{sandbox.SDK_VERSION}") == 4
+    assert calls.count(f"@anthropic-ai/{binary.parent.name}@{sandbox.SDK_VERSION}") == 4
+    assert calls.count("--ignore-scripts") == 4
+
+    # A successful package-manager exit is insufficient if the CLI is absent.
+    binary.unlink()
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    failure = bootstrap(check=False)
+    assert failure.returncode != 0
+    assert b"native executable check failed" in failure.stderr
 
 
 _HOOK_SDK = """

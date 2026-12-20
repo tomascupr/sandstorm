@@ -54,15 +54,38 @@ PREPARE_RUNNER_DIR = f"install -d -m 700 -o user -g user {RUNNER_DIR}"
 INSTALL_SDK = f"""
 set -eu
 cd {RUNNER_DIR}
-pkg=./node_modules/@anthropic-ai/claude-agent-sdk/package.json
-if [ ! -f "$pkg" ] || [ "$(node -p "require('$pkg').version")" != "{SDK_VERSION}" ]; then
+sdk=@anthropic-ai/claude-agent-sdk
+native="$sdk-$(node -p 'process.platform + "-" + process.arch +
+    (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime
+        ? "-musl" : "")')"
+
+# Resolve from the SDK itself, just like its query() launcher under pnpm.
+sdk_ready() {{
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 node - "$sdk" "$native" <<'JS'
+const [sdk, native] = process.argv.slice(2);
+const load = require("node:module").createRequire(require.resolve("./node_modules/" + sdk));
+const pkg = load("./package.json");
+if (pkg.version !== "{SDK_VERSION}" || load(native + "/package.json").version !== pkg.version)
+  process.exit(1);
+const cli = load.resolve(native + "/claude");
+const version = require("node:child_process").execFileSync(cli, ["--version"],
+  {{ encoding: "utf8", timeout: 10000 }}).trim().split(" ")[0];
+if (version !== pkg.claudeCodeVersion) process.exit(1);
+JS
+}}
+
+if ! sdk_ready 2>/dev/null; then
     test -f package.json || echo '{{"private":true}}' > package.json
     if command -v corepack >/dev/null; then
         set -- corepack pnpm@10.34.10
     else
         set -- pnpm
     fi
-    "$@" add --ignore-scripts --save-exact @anthropic-ai/claude-agent-sdk@{SDK_VERSION}
+    # Force relinking even if pnpm thinks a partial install is up to date.
+    # Require this target explicitly and skip binaries for other platforms.
+    "$@" add --ignore-scripts --save-exact --force --no-optional \\
+        "$sdk@{SDK_VERSION}" "$native@{SDK_VERSION}"
+    sdk_ready || {{ echo "Claude Agent SDK native executable check failed" >&2; exit 1; }}
 fi
 """.strip()
 _SDK_INSTALL_TIMEOUT = 120
