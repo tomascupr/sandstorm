@@ -176,32 +176,26 @@ class RunStore:
         model: str | None = None,
         agent_session_id: str | None = None,
         sandbox_id: str | None = None,
+        *,
+        error: str | None = None,
     ) -> None:
+        """Record reported usage for every terminal outcome. Only successes can resume."""
         run = self._index.get(id)
         if run is None:
             logger.warning("RunStore.complete: unknown run id=%s", id)
             return
-        run.status = "completed"
+        run.status = "completed" if error is None else "error"
+        run.error = error
         run.cost_usd = cost_usd
         run.num_turns = num_turns
         run.duration_secs = duration_secs
-        if model:
-            run.model = model
-        if agent_session_id:
-            run.agent_session_id = agent_session_id
-        if sandbox_id:
-            run.sandbox_id = sandbox_id
+        run.model = model or run.model
+        run.agent_session_id = agent_session_id if error is None else None
+        run.sandbox_id = (sandbox_id or run.sandbox_id) if error is None else None
         self._append_to_file(run)
 
     def fail(self, id: str, error: str, duration_secs: float | None = None) -> None:
-        run = self._index.get(id)
-        if run is None:
-            logger.warning("RunStore.fail: unknown run id=%s", id)
-            return
-        run.status = "error"
-        run.error = error
-        run.duration_secs = duration_secs
-        self._append_to_file(run)
+        self.complete(id, duration_secs=duration_secs, error=error)
 
     def set_feedback(self, id: str, feedback: str, user: str) -> None:
         run = self._index.get(id)

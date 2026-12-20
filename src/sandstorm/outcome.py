@@ -62,16 +62,14 @@ class RunOutcome:
         """Persist only after the generator completed sandbox cleanup."""
         duration = round(time.monotonic() - self.started, 3)
         self.error = self.terminal_error
-        if self.error:
-            store.fail(run_id, self.error, duration)
-        else:
-            store.complete(
-                run_id,
-                cost_usd=self.cost_usd,
-                num_turns=self.num_turns,
-                duration_secs=duration,
-                model=self.model,
-                agent_session_id=self.agent_session_id,
-                sandbox_id=sandbox_id,
-            )
+        store.complete(
+            run_id,
+            cost_usd=self.cost_usd,
+            num_turns=self.num_turns,
+            duration_secs=duration,
+            model=self.model,
+            agent_session_id=self.agent_session_id,
+            sandbox_id=sandbox_id,
+            error=self.error,
+        )
         return duration

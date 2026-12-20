@@ -72,3 +72,33 @@ def test_cli_exits_on_late_untyped_error(monkeypatch, test_env_no_auth):
     assert result.exit_code == 1
     assert "Agent execution interrupted" in result.output
     assert "sensitive transport" not in result.output
+
+
+@pytest.mark.parametrize("cost", [0.0, 0.55])
+def test_failed_run_keeps_reported_usage_without_resume_ids(
+    client_no_auth, tmp_path, monkeypatch, cost
+):
+    store = RunStore(tmp_path / "runs.jsonl")
+    monkeypatch.setattr(main, "run_store", store)
+
+    async def stream(request, run_id):
+        yield '{"type":"system","subtype":"init","model":"sonnet","session_id":"sess"}'
+        yield json.dumps(
+            {
+                "type": "result",
+                "subtype": "error_max_turns",
+                "num_turns": 4,
+                "total_cost_usd": cost,
+            }
+        )
+
+    monkeypatch.setattr(main, "run_agent_in_sandbox", stream)
+    response = client_no_auth.post("/query", json={"prompt": "draft a plan"})
+    assert response.status_code == 200
+    [summary] = client_no_auth.get("/runs?view=summary").json()
+    [saved] = RunStore(store._path).list()
+    for row in (summary, saved):
+        assert row["status"] == "error" and row["error"] == "error_max_turns"
+        assert row["cost_usd"] == cost and row["num_turns"] == 4
+        assert row["model"] == "sonnet"
+    assert saved["agent_session_id"] is None and saved["sandbox_id"] is None
