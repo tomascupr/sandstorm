@@ -8,8 +8,8 @@ import urllib.request
 from pathlib import Path
 
 import click
-from dotenv import set_key
 
+from .cli_project import upsert_env_file
 from .config import load_project_dotenv as load_dotenv
 from .e2b_api import E2BApiError, webhook_request
 
@@ -54,7 +54,7 @@ def webhook() -> None:
     help="Webhook signature secret [env: SANDSTORM_WEBHOOK_SECRET].",
 )
 @click.option("--e2b-api-key", default=None, help="E2B API key [env: E2B_API_KEY].")
-@click.option("--no-save", is_flag=True, help="Don't write secret to .env file.")
+@click.option("--no-save", is_flag=True, help="Skip .env. A newly generated secret is shown once.")
 def webhook_register(url: str, secret: str | None, e2b_api_key: str | None, no_save: bool) -> None:
     """Register an E2B lifecycle webhook.
 
@@ -69,10 +69,9 @@ def webhook_register(url: str, secret: str | None, e2b_api_key: str | None, no_s
         click.echo(f"Using webhook URL: {url}", err=True)
 
     secret = secret or os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
+    generated = not secret
     if not secret:
         secret = secrets.token_hex(32)
-        click.echo(f"Generated webhook secret: {secret}", err=True)
-        click.echo("Save this secret securely — it won't be shown again", err=True)
 
     payload: dict = {
         "name": "sandstorm",
@@ -87,12 +86,15 @@ def webhook_register(url: str, secret: str | None, e2b_api_key: str | None, no_s
     }
 
     result = _cli_webhook_request("POST", "", api_key, payload)
-    click.echo(f"Webhook registered: {json.dumps(result, indent=2)}")
+    # Some responses include the submitted signature secret.
+    details = json.dumps(result, indent=2).replace(json.dumps(secret), '"[redacted]"')
+    click.echo(f"Webhook registered: {details}")
 
     if not no_save:
-        env_path = str(Path.cwd() / ".env")
-        set_key(env_path, "SANDSTORM_WEBHOOK_SECRET", secret)
+        upsert_env_file(Path.cwd() / ".env", "SANDSTORM_WEBHOOK_SECRET", secret)
         click.echo("Saved SANDSTORM_WEBHOOK_SECRET to .env", err=True)
+    elif generated:
+        click.echo(f"Save this generated secret now. It is shown once.\n{secret}", err=True)
 
 
 @webhook.command("list")

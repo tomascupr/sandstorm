@@ -89,27 +89,19 @@ def _read_env_values(path: Path) -> dict[str, str]:
     }
 
 
-def upsert_env_file(
-    path: Path,
-    name: str,
-    value: str,
-    *,
-    quote_mode: str,
-    chmod_private_on_create: bool = False,
-) -> bool:
-    """Upsert a key in a dotenv-style file."""
-    # Flatten pasted newlines so they cannot add keys to the file.
-    sanitized = value.replace("\r", " ").replace("\n", " ")
-    current_values = _read_env_values(path)
-    if name in current_values and current_values[name] == sanitized:
-        return False
-
-    created = not path.exists()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    set_key(str(path), name, sanitized, quote_mode=quote_mode)
-    if chmod_private_on_create and created:
-        path.chmod(0o600)
-    return True
+def upsert_env_file(path: Path, name: str, value: str) -> bool:
+    """Keep actual values in .env and write only empty placeholders to .env.example."""
+    private = path.name == ".env"
+    sanitized = value.replace("\r", " ").replace("\n", " ") if private else ""
+    try:
+        if private and path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o077:
+            path.chmod(0o600)
+        if _read_env_values(path).get(name) == sanitized:
+            return False
+        set_key(path, name, sanitized, quote_mode="always" if private else "never")
+        return True
+    except OSError as exc:
+        raise click.ClickException(f"Cannot update {path}. Check file permissions.") from exc
 
 
 def _resolve_toolpack_env_vars(toolpack: ToolpackDefinition) -> dict[str, str]:
@@ -119,7 +111,7 @@ def _resolve_toolpack_env_vars(toolpack: ToolpackDefinition) -> dict[str, str]:
     for name in toolpack.required_env_vars:
         value = project_env.get(name, "") or get_env_value(name)
         if not value:
-            value = click.prompt(name, type=str).strip()
+            value = click.prompt(name, type=str, hide_input=True).strip()
         if not value:
             raise click.ClickException(f"{name} is required to install {toolpack.slug}.")
         values[name] = value
@@ -272,7 +264,7 @@ def add(
     custom_envs: tuple[str, ...],
     custom_args: tuple[str, ...],
 ) -> None:
-    """Install a bundled toolpack, or wire an arbitrary MCP with --custom."""
+    """Add a toolpack or configure an MCP server with --custom."""
     load_dotenv()
 
     if show_list:
@@ -312,14 +304,8 @@ def add(
     example_path = Path.cwd() / ".env.example"
     env_files_changed = False
     for name, value in env_values.items():
-        env_files_changed |= upsert_env_file(
-            env_path,
-            name,
-            value,
-            quote_mode="always",
-            chmod_private_on_create=True,
-        )
-        env_files_changed |= upsert_env_file(example_path, name, "", quote_mode="never")
+        env_files_changed |= upsert_env_file(env_path, name, value)
+        env_files_changed |= upsert_env_file(example_path, name, "")
 
     if config_changed:
         click.echo(f"Installed {toolpack.slug} in {config_path.name}.")

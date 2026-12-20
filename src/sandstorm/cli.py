@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shlex
 import sys
 import urllib.error
 import urllib.request
@@ -194,26 +195,18 @@ def _maybe_prompt_for_env_file(destination: Path) -> tuple[bool, list[str]]:
     if _uses_default_openrouter_base_url(env_values, missing):
         click.echo("Using default OpenRouter base URL: https://openrouter.ai/api")
 
-    click.echo("\nAdd the missing provider settings so this starter is runnable right away.\n")
-    prompt_names = [name for name in missing if name != "E2B_API_KEY"]
-    if "E2B_API_KEY" in missing:
-        prompt_names.append("E2B_API_KEY")
-    for name in prompt_names:
-        env_values[name] = click.prompt(name, type=str).strip()
-
-    remaining_missing = [name for name in missing if not env_values.get(name)]
-    if remaining_missing:
-        click.echo(
-            "Skipped .env setup because some required provider settings were left blank.",
-            err=True,
-        )
-        return False, remaining_missing
+    click.echo("\nSet up your provider and E2B. Input is hidden.")
+    click.echo("Press Return to finish later without saving credentials.\n")
+    for name in sorted(missing, key=lambda key: key == "E2B_API_KEY"):
+        value = click.prompt(name, hide_input=True, default="", show_default=False).strip()
+        if not value:
+            click.echo("Skipped .env setup because a setting was left blank.", err=True)
+            return False, missing
+        env_values[name] = value
 
     for name, value in env_values.items():
         if value:
-            upsert_env_file(
-                env_path, name, value, quote_mode="always", chmod_private_on_create=True
-            )
+            upsert_env_file(env_path, name, value)
     return True, []
 
 
@@ -224,11 +217,13 @@ def _print_init_next_steps(
     click.echo(f"\nInitialized {starter.slug} in {destination}.")
     if env_written:
         click.echo("Wrote .env with your provider settings.")
-    elif missing:
-        click.echo("Fill in .env.example or create a .env with: " + ", ".join(missing) + ".")
-
-    click.echo("\nNext steps:")
-    click.echo(f"  cd {destination}")
+    click.echo("\nNext steps")
+    click.echo(f"  cd {shlex.quote(str(destination))}")
+    if missing:
+        click.echo("  # Create .env using .env.example as a guide.")
+        click.echo("  # Set " + ", ".join(missing) + " in .env or your shell.")
+    click.echo("  ds doctor")
+    click.echo("  # Run a live task using your model provider and E2B.")
     click.echo(f"  {starter.next_step_command}")
 
 
@@ -287,7 +282,11 @@ def serve(host: str, port: int, reload: bool) -> None:
     help="Overwrite starter-managed files when the destination already exists.",
 )
 def init(starter_name: str | None, directory: Path | None, show_list: bool, force: bool) -> None:
-    """Scaffold a starter project with sandstorm.json and companion files."""
+    """Create a project from a starter.
+
+    Run ds init for guided setup. Pass a starter name to create its files
+    without prompts. Use ds init --list to see available starters.
+    """
     load_dotenv()
 
     if show_list:
@@ -423,7 +422,10 @@ def upgrade(yes: bool) -> None:
     help="Also spin up a throwaway E2B sandbox and run a command (costs E2B credits).",
 )
 def doctor(deep: bool) -> None:
-    """Run first-run preflight checks. Prints a colored pass/fail table with fix hints."""
+    """Check provider, sandbox and Slack status.
+
+    Contacts configured services. Use --deep to test sandbox execution.
+    """
     load_dotenv()
     from .doctor import print_check_table, run_checks
 

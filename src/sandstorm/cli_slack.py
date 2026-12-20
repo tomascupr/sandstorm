@@ -4,15 +4,30 @@ import os
 from pathlib import Path
 
 import click
-from dotenv import set_key
 
+from .cli_project import upsert_env_file
 from .cli_runs import configure_logging
 from .config import load_project_dotenv as load_dotenv
+
+_SLACK_INSTALL = (
+    "Install the Slack extra. In the Sandstorm checkout, run uv sync --locked --extra slack. "
+    "In an installed environment, run uv pip install 'duvo-sandstorm[slack]'."
+)
 
 
 @click.group()
 def slack() -> None:
-    """Sandstorm Slack bot."""
+    """Set up, verify and start Sandstorm in Slack.
+
+    \b
+    ds slack manifest   Review permissions offline.
+    ds slack setup      Create an app and save tokens to .env.
+    ds slack verify     Check scopes and transport settings.
+    ds slack start      Connect using Socket Mode.
+
+    To receive HTTP events, use manifest --http-url with a public HTTPS
+    endpoint ending in /slack/events. Then use verify --http and start --http.
+    """
 
 
 def _slack_manifest(http_url: str | None, search: bool, brain: bool) -> str:
@@ -21,7 +36,7 @@ def _slack_manifest(http_url: str | None, search: bool, brain: bool) -> str:
     try:
         return render_manifest(http_url=http_url, search=search, brain=brain)
     except ImportError as exc:
-        raise click.ClickException("Install the Slack extra with uv sync --extra slack") from exc
+        raise click.ClickException(_SLACK_INSTALL) from exc
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--http-url") from exc
 
@@ -39,7 +54,7 @@ def slack_manifest(http_url: str | None, search: bool, brain: bool) -> None:
 @click.option("--search/--no-search", default=True, help="Offer optional public Slack search.")
 @click.option("--brain/--no-brain", default=True, help="Learn from joined public channels.")
 def slack_setup(search: bool, brain: bool) -> None:
-    """Open Slack's app creation wizard for Socket Mode and save tokens to .env."""
+    """Create a Socket Mode app and save tokens to .env."""
     import urllib.parse
     import webbrowser
 
@@ -106,7 +121,7 @@ def slack_setup(search: bool, brain: bool) -> None:
             "\n  The Slack SDK is unavailable. Skipped the connection check.",
             err=True,
         )
-        click.echo("  Run uv sync --extra slack.\n", err=True)
+        click.echo(_SLACK_INSTALL, err=True)
     except Exception:
         click.echo("\n  Could not verify the bot token. Check it with ds slack verify.", err=True)
 
@@ -122,28 +137,27 @@ def slack_setup(search: bool, brain: bool) -> None:
         )
 
     # Save to .env
-    env_path = str(Path.cwd() / ".env")
+    env_path = Path.cwd() / ".env"
     settings = {"SLACK_BOT_TOKEN": bot_token, "SLACK_APP_TOKEN": app_token}
     if signing_secret:
         settings["SLACK_SIGNING_SECRET"] = signing_secret
     settings["SANDSTORM_SLACK_SEARCH"] = "1" if search else "0"
     settings["SANDSTORM_SLACK_BRAIN"] = "1" if brain else "0"
     for key, value in settings.items():
-        set_key(env_path, key, value)
-    os.chmod(env_path, 0o600)
+        upsert_env_file(env_path, key, value)
     click.echo(f"  Saved {', '.join(settings)} to .env\n")
     click.echo("  Run ds slack verify to check the installed scopes and transport.")
 
     if click.confirm("  Start the bot now?", default=True):
         os.environ.update(settings)
         click.echo()
-        _do_slack_start_socket()
+        _start_slack()
 
 
 @slack.command("verify")
 @click.option("--http", is_flag=True, help="Check HTTP even when a Socket Mode token is set.")
 def slack_verify(http: bool) -> None:
-    """Verify bot auth and granted scopes, then check local transport settings."""
+    """Verify the bot token, permissions and transport settings."""
     load_dotenv()
     from .doctor import Check, _probe_slack, print_check_table
 
@@ -167,32 +181,24 @@ def slack_verify(http: bool) -> None:
 @click.option("--host", default="0.0.0.0", help="Bind address (HTTP mode).")
 @click.option("--port", "-p", default=3000, type=int, help="Bind port (HTTP mode).")
 def slack_start(use_http: bool, host: str, port: int) -> None:
-    """Start the Slack bot."""
+    """Connect to Slack using Socket Mode or HTTP."""
     load_dotenv()
+    _start_slack((host, port) if use_http else None)
 
+
+def _start_slack(http_endpoint: tuple[str, int] | None = None) -> None:
     configure_logging()
-
-    if use_http:
-        try:
+    try:
+        if http_endpoint:
             from .slack import run_http_mode
 
-            run_http_mode(host=host, port=port)
-        except ImportError as exc:
-            raise click.ClickException("Install Slack with uv sync --extra slack.") from exc
-        except (RuntimeError, ValueError) as exc:
-            raise click.ClickException(str(exc)) from exc
-    else:
-        _do_slack_start_socket()
+            run_http_mode(host=http_endpoint[0], port=http_endpoint[1])
+        else:
+            from .slack import run_socket_mode
 
-
-def _do_slack_start_socket() -> None:
-    """Start the Slack bot in Socket Mode."""
-    try:
-        from .slack import run_socket_mode
-
-        run_socket_mode()
+            run_socket_mode()
     except ImportError as exc:
-        raise click.ClickException("Install Slack with uv sync --extra slack.") from exc
+        raise click.ClickException(_SLACK_INSTALL) from exc
     except (RuntimeError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     except KeyboardInterrupt as exc:

@@ -300,6 +300,7 @@ class TestCli:
 
         assert result.exit_code == 0
         assert config["system_prompt_append"] == "Help customer success review onboarding calls"
+        assert "sk-test-key" not in result.output and "e2b-test-key" not in result.output
         assert (starter_dir / ".env").read_text(encoding="utf-8").splitlines() == [
             "ANTHROPIC_API_KEY='sk-test-key'",
             "E2B_API_KEY='e2b-test-key'",
@@ -326,6 +327,7 @@ class TestCli:
 
         assert result.exit_code == 0
         assert "OPENROUTER_API_KEY" in result.output
+        assert "sk-or-test-key" not in result.output
         assert "ANTHROPIC_API_KEY" not in result.output
         assert env_lines == [
             "E2B_API_KEY='e2b-test-key'",
@@ -568,6 +570,7 @@ class TestCli:
             "args": ["-y", "linear-mcp"],
             "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
         }
+        assert "lin-api-key" not in result.output
         assert config["allowed_tools"] == ["Read", "mcp__linear__*"]
         assert env_lines == ["LINEAR_API_KEY='lin-api-key'"]
         assert env_example_lines == ["LINEAR_API_KEY="]
