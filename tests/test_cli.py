@@ -9,6 +9,12 @@ import sandstorm.cli as cli_module
 from sandstorm.cli import cli
 from sandstorm.toolpacks import resolve_toolpack
 
+_LINEAR_MCP = {
+    "type": "http",
+    "url": "https://mcp.linear.app/mcp",
+    "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"},
+}
+
 
 def _make_fake_run_agent_in_sandbox(seen=None):
     async def _run(request, request_id):
@@ -220,17 +226,7 @@ class TestCli:
         monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")
         monkeypatch.delenv("LINEAR_API_KEY", raising=False)
         (tmp_path / "sandstorm.json").write_text(
-            json.dumps(
-                {
-                    "mcp_servers": {
-                        "linear": {
-                            "command": "npx",
-                            "args": ["-y", "linear-mcp"],
-                            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-                        }
-                    }
-                }
-            ),
+            json.dumps({"mcp_servers": {"linear": _LINEAR_MCP}}),
             encoding="utf-8",
         )
 
@@ -503,17 +499,7 @@ class TestCli:
         monkeypatch.chdir(tmp_path)
         _disable_dotenv(monkeypatch)
         (tmp_path / "sandstorm.json").write_text(
-            json.dumps(
-                {
-                    "mcp_servers": {
-                        "linear": {
-                            "command": "npx",
-                            "args": ["-y", "linear-mcp"],
-                            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-                        }
-                    }
-                }
-            ),
+            json.dumps({"mcp_servers": {"linear": _LINEAR_MCP}}),
             encoding="utf-8",
         )
 
@@ -565,11 +551,7 @@ class TestCli:
         env_example_lines = (tmp_path / ".env.example").read_text(encoding="utf-8").splitlines()
 
         assert result.exit_code == 0
-        assert config["mcp_servers"]["linear"] == {
-            "command": "npx",
-            "args": ["-y", "linear-mcp"],
-            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-        }
+        assert config["mcp_servers"]["linear"] == _LINEAR_MCP
         assert "lin-api-key" not in result.output
         assert config["allowed_tools"] == ["Read", "mcp__linear__*"]
         assert env_lines == ["LINEAR_API_KEY='lin-api-key'"]
@@ -605,13 +587,7 @@ class TestCli:
         (tmp_path / "sandstorm.json").write_text(
             json.dumps(
                 {
-                    "mcp_servers": {
-                        "linear": {
-                            "command": "npx",
-                            "args": ["-y", "linear-mcp"],
-                            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-                        }
-                    },
+                    "mcp_servers": {"linear": _LINEAR_MCP},
                     "allowed_tools": ["Read", "mcp__linear__*"],
                 }
             ),
@@ -632,13 +608,7 @@ class TestCli:
         (tmp_path / "sandstorm.json").write_text(
             json.dumps(
                 {
-                    "mcp_servers": {
-                        "linear": {
-                            "command": "npx",
-                            "args": ["-y", "linear-mcp"],
-                            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-                        }
-                    },
+                    "mcp_servers": {"linear": _LINEAR_MCP},
                     "allowed_tools": ["Read", "mcp__linear__*"],
                 }
             ),
@@ -680,17 +650,7 @@ class TestCli:
         _disable_dotenv(monkeypatch)
         monkeypatch.setenv("LINEAR_API_KEY", "shell-key")
         (tmp_path / "sandstorm.json").write_text(
-            json.dumps(
-                {
-                    "mcp_servers": {
-                        "linear": {
-                            "command": "npx",
-                            "args": ["-y", "linear-mcp"],
-                            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
-                        }
-                    }
-                }
-            ),
+            json.dumps({"mcp_servers": {"linear": _LINEAR_MCP}}),
             encoding="utf-8",
         )
         (tmp_path / ".env").write_text("LINEAR_API_KEY='project-key'\n", encoding="utf-8")
@@ -749,7 +709,7 @@ class TestCli:
         config = json.loads((tmp_path / "sandstorm.json").read_text(encoding="utf-8"))
 
         assert result.exit_code == 0
-        assert config["mcp_servers"]["linear"]["command"] == "npx"
+        assert config["mcp_servers"]["linear"] == _LINEAR_MCP
         assert config["mcp_servers"]["unrelated"] == {"command": "other"}
 
     @pytest.mark.parametrize("tools", [[], ["Read", "mcp__linear__get_issue"]])
@@ -819,6 +779,12 @@ class TestCli:
         config = json.loads((tmp_path / "sandstorm.json").read_text(encoding="utf-8"))
         assert result.exit_code == 0
         assert slug in config["mcp_servers"]
+        if slug == "github":
+            assert config["mcp_servers"][slug] == {
+                "type": "http",
+                "url": "https://api.githubcopilot.com/mcp/",
+                "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
+            }
         assert f"mcp__{slug}__*" in config["allowed_tools"]
         env_lines = (tmp_path / ".env").read_text(encoding="utf-8").splitlines()
         assert any(env_var in line for line in env_lines)

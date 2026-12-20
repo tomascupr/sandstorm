@@ -157,6 +157,15 @@ For a new server, the installer adds its default rules to an existing
 Review them before use. Reinstalling a server preserves existing tool
 restrictions, even when you replace the server definition with `--force`.
 
+New installs of `ds add linear` and `ds add github` connect to the official
+[Linear](https://linear.app/docs/mcp) and
+[GitHub](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)
+MCP servers over HTTP. They use `LINEAR_API_KEY` and `GITHUB_TOKEN` respectively.
+Existing projects keep their configured endpoints. Before switching from
+an older command-based server, review its replacement's tool names in the
+project, channel rules and Slack approval settings. Use a credential with
+only the permissions you need.
+
 In any server setting, `${NAME}` requires an environment variable and
 `${NAME:-default}` supplies a fallback for an unset variable. The request's
 `allowed_mcp_servers` selects which definitions get resolved. The

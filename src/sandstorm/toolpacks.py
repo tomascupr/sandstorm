@@ -52,11 +52,9 @@ TOOLPACKS: tuple[ToolpackDefinition, ...] = (
         required_env_vars=("LINEAR_API_KEY",),
         mcp_server_name="linear",
         mcp_server_config={
-            "command": "npx",
-            "args": ["-y", "linear-mcp"],
-            # linear-mcp expects LINEAR_ACCESS_TOKEN; map from LINEAR_API_KEY
-            # to avoid breaking existing .env files from the old server package.
-            "env": {"LINEAR_ACCESS_TOKEN": "${LINEAR_API_KEY}"},
+            "type": "http",
+            "url": "https://mcp.linear.app/mcp",
+            "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"},
         },
         allowed_tools=("mcp__linear__*",),
     ),
@@ -106,9 +104,9 @@ TOOLPACKS: tuple[ToolpackDefinition, ...] = (
         required_env_vars=("GITHUB_TOKEN",),
         mcp_server_name="github",
         mcp_server_config={
-            "command": "npx",
-            "args": ["-y", "@fre4x/github"],
-            "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"},
+            "type": "http",
+            "url": "https://api.githubcopilot.com/mcp/",
+            "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
         },
         allowed_tools=("mcp__github__*",),
     ),
