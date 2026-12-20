@@ -207,27 +207,107 @@ class QueryRequest(BaseModel):
             safe[normalized] = content
         return safe
 
+    # Keep the selected endpoint and credentials together for this turn,
+    # even if a different request reloads .env while a sandbox starts.
+    _provider_env: dict[str, str] = PrivateAttr(default_factory=dict)
+
     @model_validator(mode="after")
     def resolve_api_keys(self):
-        """Fall back to env vars if keys not provided in request body."""
+        """Resolve request overrides before falling back to project credentials."""
+        provider, self._provider_env, missing = resolve_provider(
+            self.anthropic_api_key, self.openrouter_api_key
+        )
         if not self.anthropic_api_key:
-            self.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY")
+            self.anthropic_api_key = self._provider_env.get("ANTHROPIC_API_KEY")
         if not self.openrouter_api_key:
             self.openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
         if not self.e2b_api_key:
             self.e2b_api_key = os.environ.get("E2B_API_KEY")
 
-        uses_alternate_provider = any(os.environ.get(k) for k in PROVIDER_TOGGLE_KEYS)
-        uses_custom_base_url = bool(os.environ.get("ANTHROPIC_BASE_URL"))
-        has_any_auth = self.anthropic_api_key or uses_alternate_provider or uses_custom_base_url
-        if not has_any_auth:
-            raise ValueError(
-                "anthropic_api_key is required — pass it in the request body "
-                "or set ANTHROPIC_API_KEY in the environment"
-            )
+        # Cloud SDKs can also get credentials from their sandbox environment.
+        if missing and provider in {"anthropic", "openrouter", "custom base URL"}:
+            name = missing[0]
+            raise ValueError(f"{name.lower()} is required for {provider}. Set {name}.")
         if not self.e2b_api_key:
             raise ValueError(
                 "e2b_api_key is required — pass it in the request body "
                 "or set E2B_API_KEY in the environment"
             )
         return self
+
+
+def _provider_enabled(name: str) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if value in {"", "0", "false", "no", "off"}:
+        return False
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    raise ValueError(f"Set {name} to 1 or 0.")
+
+
+def resolve_provider(
+    anthropic_key: str | None = None, openrouter_key: str | None = None
+) -> tuple[str, dict[str, str], list[str]]:
+    """Select one provider for a query, ds init or ds doctor, including missing settings."""
+    cloud = [name for name in PROVIDER_TOGGLE_KEYS if _provider_enabled(name)]
+    if len(cloud) > 1:
+        raise ValueError("Enable only one cloud provider at a time.")
+    base = os.getenv("ANTHROPIC_BASE_URL", "").strip().rstrip("/")
+    # With no fixed endpoint, a caller's OpenRouter key takes precedence
+    # over a fallback Anthropic key. Two keys at the same level favor Anthropic.
+    if not openrouter_key or base:
+        anthropic_key = anthropic_key or os.getenv("ANTHROPIC_API_KEY")
+    openrouter_key = openrouter_key or os.getenv("OPENROUTER_API_KEY")
+    router = "https://openrouter.ai/api"
+    values: dict[str, str] = dict.fromkeys(cloud, "1")
+    if "CLAUDE_CODE_USE_VERTEX" in cloud:
+        provider = "vertex"
+        required = [
+            "CLOUD_ML_REGION",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ]
+    elif "CLAUDE_CODE_USE_BEDROCK" in cloud:
+        provider = "bedrock"
+        required = ["AWS_REGION"]
+        if os.getenv("AWS_BEARER_TOKEN_BEDROCK"):
+            required.append("AWS_BEARER_TOKEN_BEDROCK")
+        else:
+            required.extend(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"])
+            if token := os.getenv("AWS_SESSION_TOKEN"):
+                values["AWS_SESSION_TOKEN"] = token
+    elif "CLAUDE_CODE_USE_FOUNDRY" in cloud:
+        provider = "foundry"
+        resource = "ANTHROPIC_FOUNDRY_RESOURCE"
+        key = "ANTHROPIC_FOUNDRY_API_KEY"
+        if os.getenv("ANTHROPIC_FOUNDRY_BASE_URL"):
+            resource = "ANTHROPIC_FOUNDRY_BASE_URL"
+        elif not os.getenv(resource) and (legacy := os.getenv("AZURE_FOUNDRY_RESOURCE")):
+            values[resource] = legacy
+        if os.getenv("ANTHROPIC_FOUNDRY_AUTH_TOKEN"):
+            key = "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
+        elif not os.getenv(key) and (legacy := os.getenv("AZURE_API_KEY")):
+            values[key] = legacy
+        required = [resource, key]
+    elif base in {router, f"{router}/v1"} or (not base and openrouter_key and not anthropic_key):
+        provider = "openrouter"
+        values["ANTHROPIC_BASE_URL"] = router
+        if openrouter_key:
+            values["OPENROUTER_API_KEY"] = openrouter_key
+        required = ["OPENROUTER_API_KEY"]
+        if not openrouter_key and os.getenv("ANTHROPIC_AUTH_TOKEN"):
+            required = ["ANTHROPIC_AUTH_TOKEN"]
+    elif base and base != "https://api.anthropic.com":
+        provider = "custom base URL"
+        values["ANTHROPIC_BASE_URL"] = base
+        required = ["ANTHROPIC_AUTH_TOKEN"]
+    else:
+        provider = "anthropic"
+        if anthropic_key:
+            values["ANTHROPIC_API_KEY"] = anthropic_key
+        required = ["ANTHROPIC_API_KEY"]
+
+    for name in required:
+        if value := os.getenv(name):
+            values.setdefault(name, value)
+    return provider, values, [name for name in required if not values.get(name)]

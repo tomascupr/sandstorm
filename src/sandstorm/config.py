@@ -19,27 +19,8 @@ logger = logging.getLogger(__name__)
 # Regex for valid skill names (re-exported from models for convenience)
 _SKILL_NAME_PATTERN = NAME_PATTERN
 
-# Provider env vars auto-forwarded from .env into the sandbox
+# Common settings only. QueryRequest selects the active provider's credentials.
 _PROVIDER_ENV_KEYS = [
-    # Google Vertex AI
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLOUD_ML_REGION",
-    "ANTHROPIC_VERTEX_PROJECT_ID",
-    # Amazon Bedrock
-    "CLAUDE_CODE_USE_BEDROCK",
-    "AWS_REGION",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    # Microsoft Azure / Foundry
-    "CLAUDE_CODE_USE_FOUNDRY",
-    "AZURE_FOUNDRY_RESOURCE",
-    "AZURE_API_KEY",
-    # Custom base URL (proxy, self-hosted, OpenRouter)
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-    # MCP providers that rely on inherited sandbox env vars
-    "LINEAR_API_KEY",
     # Model name overrides (remap SDK aliases to provider model IDs)
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",

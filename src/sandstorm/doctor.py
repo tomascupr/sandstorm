@@ -53,54 +53,33 @@ async def run_checks(*, deep: bool = False) -> list[Check]:
     """
     checks: list[Check] = []
 
-    # 1. Provider credential present
-    provider_keys = {
-        "ANTHROPIC_API_KEY": "anthropic",
-        "OPENROUTER_API_KEY": "openrouter",
-        "CLAUDE_CODE_USE_VERTEX": "vertex",
-        "CLAUDE_CODE_USE_BEDROCK": "bedrock",
-        "CLAUDE_CODE_USE_FOUNDRY": "azure-foundry",
-    }
-    found_provider = next((p for k, p in provider_keys.items() if os.environ.get(k)), None)
-    custom_base = bool(os.environ.get("ANTHROPIC_BASE_URL"))
-    if found_provider or custom_base:
-        checks.append(
-            Check(
-                name="Provider credentials",
-                passed=True,
-                detail=found_provider or "custom base URL",
-            )
-        )
+    # Resolve the same provider as the runner. Only direct Anthropic has
+    # a credential probe here. Other checks validate configuration locally.
+    from .models import resolve_provider
+
+    try:
+        provider, settings, missing = resolve_provider()
+    except ValueError as exc:
+        checks.append(Check("Provider credentials", False, str(exc)))
     else:
         checks.append(
             Check(
                 name="Provider credentials",
-                passed=False,
-                detail="No provider env var found",
-                hint=(
-                    "Set ANTHROPIC_API_KEY in .env (or configure OpenRouter, Vertex, "
-                    "Bedrock, or Foundry — see docs/multi-llm.md)."
-                ),
+                passed=not missing,
+                detail=provider if provider == "anthropic" else f"{provider} (configuration only)",
+                hint=f"Set {', '.join(missing)}. See docs/multi-llm.md." if missing else "",
             )
         )
-
-    # 2. Anthropic token probe (only when using direct Anthropic)
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if anthropic_key and not custom_base:
-        ok, msg = _probe_anthropic(anthropic_key)
-        checks.append(
-            Check(
-                name="Anthropic /v1/models",
-                passed=ok,
-                detail=msg,
-                hint=(
-                    "If this fails with 401, the ANTHROPIC_API_KEY is invalid or"
-                    " revoked — regenerate it at console.anthropic.com."
-                    if not ok
-                    else ""
-                ),
+        if provider == "anthropic" and not missing:
+            ok, msg = _probe_anthropic(settings["ANTHROPIC_API_KEY"])
+            checks.append(
+                Check(
+                    name="Anthropic /v1/models",
+                    passed=ok,
+                    detail=msg,
+                    hint="Verify ANTHROPIC_API_KEY and API connectivity." if not ok else "",
+                )
             )
-        )
 
     # 3. E2B credentials
     e2b_key = os.environ.get("E2B_API_KEY", "")

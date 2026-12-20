@@ -1,127 +1,105 @@
-# Multi-LLM: any provider the Agent SDK supports
+# Model providers
 
-Sandstorm is provider-agnostic. The `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`
-plumbing that the Agent SDK exposes means any OpenAI-compatible endpoint works.
-This page shows the common configurations.
+The Claude Agent SDK runs inside E2B. Set `E2B_API_KEY` and choose one
+model provider in the project's `.env` or process environment. Keep real
+credentials out of [the template](../.env.example). Restart the server after
+switching providers.
 
-Running `ds doctor` will probe whichever provider you've configured.
+If you previously relied on the runner inheriting `LINEAR_API_KEY`, map it
+explicitly in the Linear MCP server's `env`. The built-in Linear tool pack
+already does this. Only enabled servers receive their configured credentials.
 
-## OpenRouter (GPT-5, Gemini, DeepSeek, Qwen, Kimi, Grok, etc.)
+## How Sandstorm selects the provider
 
-OpenRouter proxies hundreds of models behind one OpenAI-compatible endpoint.
+1. An enabled cloud option selects Vertex AI, Bedrock or Foundry. Enabling
+   more than one returns a configuration error. Set a flag to `0` to disable it.
+2. With no cloud option, `ANTHROPIC_BASE_URL` selects the endpoint.
+3. With neither, an explicit [request](api.md#post-query) key takes priority
+   over environment keys. At the same level, direct Anthropic takes priority
+   over OpenRouter. An OpenRouter key alone selects its Messages endpoint.
 
-`.env`:
+Use `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` to map the SDK aliases to model IDs available
+in your account or region. See [OpenRouter](openrouter.md) for an example.
+
+## Direct Anthropic
 
 ```bash
-OPENROUTER_API_KEY=sk-or-v1-...
-# Sandstorm maps OPENROUTER_API_KEY → ANTHROPIC_AUTH_TOKEN inside the sandbox
-# and sets ANTHROPIC_BASE_URL to https://openrouter.ai/api/v1 automatically.
+ANTHROPIC_API_KEY=your-anthropic-key
 ```
 
-`sandstorm.json`:
-
-```json
-{
-  "model": "openai/gpt-5",
-  "system_prompt": "You are a helpful assistant."
-}
-```
-
-Or override per-request via `ds --model openai/gpt-5 "..."`. The full OpenRouter
-model list is at <https://openrouter.ai/models>.
-
-Common model strings:
-
-- `openai/gpt-5`, `openai/gpt-5-mini`
-- `google/gemini-2.5-pro`, `google/gemini-2.5-flash`
-- `deepseek/deepseek-v3`
-- `qwen/qwen-3-coder`
-- `anthropic/claude-sonnet-4-20250514` (via OpenRouter, useful if you want to
-  consolidate billing; Sandstorm uses direct Anthropic by default when you set
-  `ANTHROPIC_API_KEY`).
-
-See [docs/openrouter.md](openrouter.md) for OpenRouter-specific quirks.
+Leave cloud options and `ANTHROPIC_BASE_URL` unset for the default endpoint.
 
 ## Google Vertex AI
 
-For Claude models on GCP:
-
 ```bash
 CLAUDE_CODE_USE_VERTEX=1
-CLOUD_ML_REGION=us-central1
+CLOUD_ML_REGION=global
 ANTHROPIC_VERTEX_PROJECT_ID=your-gcp-project
-GOOGLE_APPLICATION_CREDENTIALS=/abs/path/to/service-account.json
+GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/service-account.json
 ```
 
-The credentials file is uploaded into the sandbox at run time. Sandstorm reads
-it eagerly (TOCTOU-safe) and puts it at `/home/user/.config/gcloud/service_account.json`.
+The host reads the service account file for the turn and uploads it to the
+sandbox. Choose a [Google Cloud region](https://code.claude.com/docs/en/google-vertex-ai)
+that serves your model. Relative paths resolve from the project directory.
 
-## AWS Bedrock
+## Amazon Bedrock
 
 ```bash
 CLAUDE_CODE_USE_BEDROCK=1
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-# AWS_SESSION_TOKEN=...   # if using STS temporary creds
+AWS_REGION=us-west-2
+AWS_ACCESS_KEY_ID=your-access-key
+AWS_SECRET_ACCESS_KEY=your-secret-key
 ```
 
-## Microsoft Azure Foundry
+Add `AWS_SESSION_TOKEN` for temporary credentials. If you have a
+[Bedrock API key](https://code.claude.com/docs/en/amazon-bedrock), keep
+`AWS_REGION` and set `AWS_BEARER_TOKEN_BEDROCK` in place of the access key
+pair. When a Bedrock key is present, Sandstorm omits the AWS key pair and
+session token from the runner.
+
+## Microsoft Foundry
 
 ```bash
 CLAUDE_CODE_USE_FOUNDRY=1
-AZURE_FOUNDRY_RESOURCE=your-resource
-AZURE_API_KEY=...
+ANTHROPIC_FOUNDRY_RESOURCE=your-resource
+ANTHROPIC_FOUNDRY_API_KEY=your-foundry-key
 ```
 
-## Self-hosted / Ollama / vLLM / custom OpenAI-compatible endpoints
+Use the [Foundry resource name](https://code.claude.com/docs/en/microsoft-foundry)
+by itself. For a full endpoint use `ANTHROPIC_FOUNDRY_BASE_URL`, for example
+`https://your-resource.services.ai.azure.com/anthropic`. A bearer token in
+`ANTHROPIC_FOUNDRY_AUTH_TOKEN` takes priority over an API key. Model aliases
+should match your deployment names.
 
-Anything that speaks OpenAI's chat completions API works via the custom
-base URL pattern:
+Older projects can still use `AZURE_FOUNDRY_RESOURCE` and `AZURE_API_KEY`.
+Sandstorm maps them to the SDK names. Current settings take priority.
+
+## Custom gateway
 
 ```bash
-ANTHROPIC_BASE_URL=https://your-endpoint.example.com/v1
-ANTHROPIC_AUTH_TOKEN=optional-key-if-required
+ANTHROPIC_BASE_URL=https://gateway.example.com
+ANTHROPIC_AUTH_TOKEN=your-gateway-token
 ```
 
-Then set a model string the endpoint understands:
+The endpoint must be reachable from the sandbox and implement the
+[Anthropic Messages protocol](https://code.claude.com/docs/en/llm-gateway-protocol).
+The SDK appends `/v1/messages`. A gateway that only supports OpenAI Chat
+Completions needs a translation layer.
 
-```json
-{ "model": "llama-3.3-70b-instruct" }
-```
+**Migrating an existing gateway** requires a dedicated bearer credential in
+`ANTHROPIC_AUTH_TOKEN`. Sandstorm no longer forwards a direct
+`ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` to an unrelated host. If your
+gateway previously accepted only `x-api-key`, configure it to accept bearer
+authentication before switching.
 
-For Ollama specifically:
+## Verify the configuration
 
-```bash
-ANTHROPIC_BASE_URL=http://host.docker.internal:11434/v1
-ANTHROPIC_AUTH_TOKEN=ollama
-```
+Run `uv run --locked ds doctor` from the checkout. It checks the selected
+settings, tests E2B credentials and probes Anthropic's models endpoint for
+direct Anthropic. Other providers get local configuration checks only.
 
-When `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` are both set, Sandstorm
-deliberately clears `ANTHROPIC_API_KEY` inside the sandbox, otherwise the
-Agent SDK validates model names against Anthropic's API and rejects anything
-non-Claude.
-
-## Model aliases
-
-If you want `sonnet` / `opus` / `haiku` in config to resolve to provider-specific
-model IDs (e.g. Vertex model names), set:
-
-```bash
-ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-4@20250514
-ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-4@7
-ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5@20251001
-```
-
-These map the aliases the SDK uses onto whatever ID the provider expects.
-
-## Sanity-checking a provider swap
-
-After changing provider env vars, always:
-
-1. `ds doctor`: confirms creds are live.
-2. `ds "say hello"`: one-turn probe to verify the model answers.
-3. Watch traces in your observability backend (see [observability.md](observability.md)).
-
-If a model string is wrong, the agent returns an error event rather than failing
-silently, so `ds doctor` + one echo prompt catches 95% of provider-swap bugs.
+To test a model end to end, use a minimal [API query](api.md#post-query)
+with `"allowed_tools": []` and `"allowed_mcp_servers": []`. A real run
+incurs sandbox and model charges. Check the [final result](api.md#sse-events)
+and confirm the model in the provider's usage dashboard.

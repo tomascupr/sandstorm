@@ -368,73 +368,15 @@ def _resolve_init_env_values() -> tuple[dict[str, str], list[str]]:
     else:
         missing.append("E2B_API_KEY")
 
-    if _get_env_value("CLAUDE_CODE_USE_VERTEX"):
-        _copy_env_values(
-            values,
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLOUD_ML_REGION",
-            "ANTHROPIC_VERTEX_PROJECT_ID",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-        )
-        for name in (
-            "CLOUD_ML_REGION",
-            "ANTHROPIC_VERTEX_PROJECT_ID",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-        ):
-            if name not in values:
-                missing.append(name)
-        return values, missing
+    from .models import resolve_provider
 
-    if _get_env_value("CLAUDE_CODE_USE_BEDROCK"):
-        _copy_env_values(
-            values,
-            "CLAUDE_CODE_USE_BEDROCK",
-            "AWS_REGION",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-        )
-        for name in ("AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
-            if name not in values:
-                missing.append(name)
-        return values, missing
-
-    if _get_env_value("CLAUDE_CODE_USE_FOUNDRY"):
-        _copy_env_values(
-            values,
-            "CLAUDE_CODE_USE_FOUNDRY",
-            "AZURE_FOUNDRY_RESOURCE",
-            "AZURE_API_KEY",
-        )
-        for name in ("AZURE_FOUNDRY_RESOURCE", "AZURE_API_KEY"):
-            if name not in values:
-                missing.append(name)
-        return values, missing
-
-    base_url = _get_env_value("ANTHROPIC_BASE_URL")
-    openrouter_api_key = _get_env_value("OPENROUTER_API_KEY")
-    if openrouter_api_key or "openrouter.ai" in base_url:
-        values["ANTHROPIC_BASE_URL"] = base_url or "https://openrouter.ai/api"
-        _copy_env_values(values, "OPENROUTER_API_KEY", *_MODEL_OVERRIDE_ENV_KEYS)
-        if "OPENROUTER_API_KEY" not in values:
-            missing.append("OPENROUTER_API_KEY")
-        return values, missing
-
-    if base_url:
-        values["ANTHROPIC_BASE_URL"] = base_url
-        _copy_env_values(
-            values, "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", *_MODEL_OVERRIDE_ENV_KEYS
-        )
-        if "ANTHROPIC_AUTH_TOKEN" not in values and "ANTHROPIC_API_KEY" not in values:
-            missing.append("ANTHROPIC_AUTH_TOKEN")
-        return values, missing
-
-    anthropic_api_key = _get_env_value("ANTHROPIC_API_KEY")
-    if anthropic_api_key:
-        values["ANTHROPIC_API_KEY"] = anthropic_api_key
-    else:
-        missing.append("ANTHROPIC_API_KEY")
-    return values, missing
+    try:
+        _, settings, required = resolve_provider()
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    values.update(settings)
+    _copy_env_values(values, *_MODEL_OVERRIDE_ENV_KEYS)
+    return values, [*missing, *required]
 
 
 def _missing_env_names(env_values: dict[str, str], required_names: list[str]) -> list[str]:

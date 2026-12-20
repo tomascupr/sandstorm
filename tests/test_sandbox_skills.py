@@ -26,8 +26,8 @@ from sandstorm.models import QueryRequest
 
 
 class TestValidateSandstormConfigSkills:
-    def test_provider_env_keys_keep_linear_api_key(self):
-        assert "LINEAR_API_KEY" in _PROVIDER_ENV_KEYS
+    def test_provider_env_keys_exclude_integration_credentials(self):
+        assert "LINEAR_API_KEY" not in _PROVIDER_ENV_KEYS
 
     def test_allowed_tools_valid(self):
         config = _validate_sandstorm_config({"allowed_tools": ["Skill", "Read", "Bash"]})

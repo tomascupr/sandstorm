@@ -79,12 +79,12 @@ _Emit = Callable[[str], Awaitable[None]]
 _ApproveTool = Callable[[str, dict], Awaitable[bool]]
 
 
-def _read_gcp_credentials() -> str | None:
+def _read_gcp_credentials(request: QueryRequest) -> str | None:
     """Read GCP service account JSON if Vertex AI is configured."""
-    if not os.environ.get("CLAUDE_CODE_USE_VERTEX"):
+    if "CLAUDE_CODE_USE_VERTEX" not in request._provider_env:
         return None
 
-    gcp_creds_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    gcp_creds_path = request._provider_env.get("GOOGLE_APPLICATION_CREDENTIALS")
     if not gcp_creds_path:
         raise RuntimeError(
             "GOOGLE_APPLICATION_CREDENTIALS is required when using Vertex AI — "
@@ -104,13 +104,12 @@ def _read_gcp_credentials() -> str | None:
 def _runner_env(request: QueryRequest) -> dict[str, str]:
     """Pass current provider settings only to this turn's runner, including on resume."""
     envs = {key: value for key in _PROVIDER_ENV_KEYS if (value := os.environ.get(key))}
-    if request.anthropic_api_key:
-        envs["ANTHROPIC_API_KEY"] = request.anthropic_api_key
-    if request.openrouter_api_key:
-        envs["ANTHROPIC_AUTH_TOKEN"] = request.openrouter_api_key
-    # Custom endpoints such as OpenRouter must not use a direct Anthropic API
-    # key, which would validate their model names against Anthropic's API.
-    if envs.get("ANTHROPIC_BASE_URL") and envs.get("ANTHROPIC_AUTH_TOKEN"):
+    envs.update(request._provider_env)
+    # The host path is replaced with the uploaded sandbox path in _execute.
+    envs.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+    if key := envs.pop("OPENROUTER_API_KEY", None):
+        envs["ANTHROPIC_AUTH_TOKEN"] = key
+    if envs.get("ANTHROPIC_BASE_URL"):
         envs["ANTHROPIC_API_KEY"] = ""
     return envs
 
@@ -399,7 +398,6 @@ async def _execute(
     envs = _runner_env(request)
     text_only = agent_config.get("text_only", False)
     if text_only or transient_context is not None:
-        envs.pop("LINEAR_API_KEY", None)
         envs["DISABLE_PROMPT_CACHING"] = "1"
         envs["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     if not agent_config["has_skills"]:
@@ -524,7 +522,7 @@ async def run_agent_in_sandbox(
     if approval_tools:
         agent_config["approval_tools"] = list(approval_tools)
         approvals = _ApprovalBridge(agent_config["approval_tools"], approve_tool, signal)
-    gcp_credentials = _read_gcp_credentials()
+    gcp_credentials = _read_gcp_credentials(request)
     timeout = agent_config["timeout"]
 
     sbx = None
