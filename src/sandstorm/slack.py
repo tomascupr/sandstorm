@@ -23,6 +23,7 @@ from .sandbox import run_agent_in_sandbox
 from .slack_access import tenant_id
 from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
+from .slack_brain_ui import register_brain, review_notice
 from .slack_commands import register_commands
 from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
@@ -589,11 +590,13 @@ def create_slack_app(
         except Exception:
             logger.warning("Could not start a private decision review")
             event = None
+        if body.get("view"):
+            await review_notice(client, body["view"], started=bool(event))
         if event:
             await agent.turn(
                 event, client, context, prompt=event["text"], user_id=user, shared=False
             )
-        elif body.get("response_url"):
+        elif not body.get("view") and body.get("response_url"):
             await respond(
                 text="I couldn't start the review. Try /brain in a direct message.",
                 response_type="ephemeral",
@@ -634,6 +637,7 @@ def create_slack_app(
         )
 
     register_commands(app, agent)
+    register_brain(app, agent.brain)
     register_home_actions(app)
 
     @app.event("app_home_opened")

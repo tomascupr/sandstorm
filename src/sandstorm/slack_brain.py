@@ -12,29 +12,21 @@ from pathlib import Path
 
 from .brain import BrainStore, Fact
 from .brain_extract import ClassificationUnavailable, classify, local_candidate, model_available
-from .slack_access import full_member, is_admin, public_membership
-from .slack_decisions import DecisionRequest, decision_buttons, decision_request, recent_replies
+from .slack_access import full_member, public_membership
+from .slack_decisions import DecisionRequest, decision_request, recent_replies
 from .slack_search import (
     Evidence,
     live_search,
     private_sources,
     search_intent,
     sensitive,
-    source_blocks,
     source_url,
 )
 
 logger = logging.getLogger(__name__)
-_MAX_SOURCES = 5
+MAX_SOURCES = 5
 _TS = re.compile(r"[0-9]{1,12}\.[0-9]{1,6}")
 _FILTER = re.compile(r'(?:^|\s)(?:-?\w+:\S|[<"][#@]|"\S|-\w)', re.I)
-_HELP = (
-    "Use /brain to see recent decisions, owners, processes and facts. "
-    "Try /brain launch or /brain owner. DM me Plan ID to draft a rollout or Check ID "
-    "to review replies to a decision. The author or a workspace admin can use "
-    "/brain correct ID new text or /brain forget ID. Editing or deleting the source in "
-    "Slack also updates the brain."
-)
 
 
 def brain_enabled() -> bool:
@@ -70,7 +62,7 @@ class SlackBrain:
             else:
                 self.store.purge_team(team)
 
-    async def _public(self, client, team: str, channel: str) -> bool:
+    async def public_channel(self, client, team: str, channel: str) -> bool:
         member = await public_membership(client, team, channel)
         if member is False:
             self.invalidate(team, channel)
@@ -133,7 +125,7 @@ class SlackBrain:
         self._learning[key] = revision
         try:
             async with self._slots, asyncio.timeout(18):
-                if not await self._public(client, team, channel):
+                if not await self.public_channel(client, team, channel):
                     return
                 if not await full_member(client, team, author):
                     return
@@ -207,10 +199,10 @@ class SlackBrain:
                 self.store.delete_source(team, channel, ts)
             return None
 
-    async def _verified(self, client, team: str, facts: Iterable[Fact]) -> list[Evidence]:
-        facts = list(facts)[:_MAX_SOURCES]
+    async def verified(self, client, team: str, facts: Iterable[Fact]) -> list[Evidence]:
+        facts = list(facts)[:MAX_SOURCES]
         channels = {fact.channel_id for fact in facts}
-        checks = await asyncio.gather(*(self._public(client, team, c) for c in channels))
+        checks = await asyncio.gather(*(self.public_channel(client, team, c) for c in channels))
         allowed = {c for c, ok in zip(channels, checks, strict=True) if ok}
         readable = [fact for fact in facts if fact.channel_id in allowed]
         sources = await asyncio.gather(*(self._read(client, fact) for fact in readable))
@@ -249,11 +241,11 @@ class SlackBrain:
             if not dm:
                 for fact in self.store.search(team, query, channel_id=channel, limit=3):
                     known.setdefault(fact.id, fact)
-            for fact in self.store.search(team, query, limit=_MAX_SOURCES):
+            for fact in self.store.search(team, query, limit=MAX_SOURCES):
                 known.setdefault(fact.id, fact)
         if not known or not await full_member(client, team, event["user"]):
             return other
-        if not dm and not await self._public(client, team, channel):
+        if not dm and not await self.public_channel(client, team, channel):
             return [item for item in other if item.channel == channel]
         matches = [
             fact
@@ -262,73 +254,7 @@ class SlackBrain:
         ]
         if not dm:
             matches.sort(key=lambda fact: fact.channel_id != channel)
-        return await self._verified(client, team, matches) + other
-
-    async def command(self, client, command: dict, respond) -> None:
-        """Browse privately. Only a source's author or a workspace admin can change it."""
-        if not self.enabled:
-            await respond(text="The company brain is disabled.")
-            return
-        team = command.get("team_id", "")
-        channel = command.get("channel_id", "")
-        user_id = command.get("user_id", "")
-        raw = (command.get("text") or "").strip()
-        if raw.lower() == "help":
-            await respond(text=_HELP)
-            return
-        user = await full_member(client, team, user_id)
-        if (
-            not user
-            or not channel
-            or (not channel.startswith("D") and not await self._public(client, team, channel))
-        ):
-            await respond(text="Use /brain as a workspace member in a DM with Sandstorm.")
-            return
-        verb, _, args = raw.partition(" ")
-        if verb in ("correct", "forget"):
-            fact_id, _, replacement = args.strip().partition(" ")
-            replacement = replacement.strip()
-            if (verb == "correct" and not 1 <= len(replacement) <= 512) or (
-                verb == "forget" and replacement
-            ):
-                await respond(text=_HELP)
-                return
-            fact = self.store.get(team, fact_id)
-            admin = is_admin(user)
-            if not fact or not (admin or fact.author_id == user_id):
-                await respond(
-                    text="Only the source author or a workspace admin can change this entry."
-                )
-                return
-            if verb == "forget":
-                ok = self.store.forget(team, fact_id, user_id=user_id, is_admin=admin)
-                status = "Forgot this entry. The original Slack message is unchanged."
-            else:
-                if sensitive(replacement):
-                    await respond(text="Remove sensitive information before saving a correction.")
-                    return
-                if not await self._verified(client, team, [fact]):
-                    await respond(text="The source is no longer available.")
-                    return
-                ok = self.store.correct(
-                    team, fact_id, user_id=user_id, text=replacement, is_admin=admin
-                )
-                status = "Updated this entry for the workspace. The Slack source is unchanged."
-            await respond(text=status if ok else "This entry is no longer available.")
-            return
-
-        facts = self.store.search(team, raw, limit=_MAX_SOURCES)
-        sources = await self._verified(client, team, facts)
-        blocks = []
-        for item, block in zip(sources, source_blocks(sources), strict=True):
-            blocks.append(block)
-            if item.kind == "decision" and item.fact_id:
-                blocks.append(decision_buttons(team, user_id, item.fact_id))
-        if not blocks:
-            await respond(text=f"No matching, accessible company knowledge yet. {_HELP}")
-            return
-        blocks.append({"type": "section", "text": {"type": "plain_text", "text": _HELP}})
-        await respond(text="Company brain", blocks=blocks, response_type="ephemeral")
+        return await self.verified(client, team, matches) + other
 
     async def open_decision_dm(self, client, team: str, user: str, action: dict) -> dict | None:
         """Start a thread with the clicking member, regardless of the slash command channel."""
@@ -347,7 +273,7 @@ class SlackBrain:
         if not intent or not await full_member(client, team, user):
             return None
         fact = self.store.get(team, intent.fact_id)
-        if not fact or fact.kind != "decision" or not await self._verified(client, team, [fact]):
+        if not fact or fact.kind != "decision" or not await self.verified(client, team, [fact]):
             return None
         # chat:write opens the bot's 1:1 conversation when addressed to a user ID.
         title = "Progress check" if intent.check else "Rollout plan"
@@ -397,7 +323,7 @@ class SlackBrain:
             or not await full_member(client, team, event["user"])
         ):
             return []
-        sources = await self._verified(client, team, [fact])
+        sources = await self.verified(client, team, [fact])
         if not decision.check or not sources:
             return sources
         thread = sources[0].thread_ts
@@ -494,7 +420,7 @@ class SlackBrain:
                 continue
             seen.add(source.url)
             target = visible if dm or channel == source.channel else personal
-            if len(target) < _MAX_SOURCES:
+            if len(target) < MAX_SOURCES:
                 target.append(source)
         if personal:
             try:
@@ -560,5 +486,5 @@ class SlackBrain:
             return True
         if not await full_member(client, team, user):
             return False
-        current = await self._verified(client, team, known)
+        current = await self.verified(client, team, known)
         return current == [source for source in sources if source.fact_id]

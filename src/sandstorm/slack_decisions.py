@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
+from .slack_blocks import button
 from .slack_search import sensitive
 
 _DECISION = re.compile(r"(plan|check)\s+#?([a-f0-9]{12})[.!?]?", re.I)
@@ -85,17 +86,10 @@ def recent_replies(
     return [replies[ts] for ts in sorted(replies, key=Decimal)[-MAX_UPDATES:]]
 
 
-def decision_buttons(team: str, user: str, fact_id: str) -> dict:
-    """Only attach to a verified private /brain result. Keep message text out of values."""
-    return {
-        "type": "actions",
-        "elements": [
-            {
-                "type": "button",
-                "action_id": f"sandstorm_decision_{verb}",
-                "text": {"type": "plain_text", "text": label},
-                "value": f"{team}:{user}:{fact_id}",
-            }
-            for verb, label in (("plan", "DM me a plan"), ("check", "DM me a progress check"))
-        ],
-    }
+def decision_buttons(team: str, user: str, fact_id: str) -> list[dict]:
+    """Only attach to a verified private result. Keep message text out of values."""
+    value = f"{team}:{user}:{fact_id}"
+    return [
+        button("DM me a plan", "sandstorm_decision_plan", value),
+        button("DM me a progress check", "sandstorm_decision_check", value),
+    ]

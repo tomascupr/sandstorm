@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING
@@ -167,16 +166,6 @@ def register_commands(app: AsyncApp, agent: SlackAgent) -> None:
             agent.models[key] = model
             text = f"You'll use `{model}` here until I restart. Reset with `/model clear`."
         await respond(text=text, response_type="ephemeral")
-
-    @app.command("/brain")
-    async def handle_brain(ack, command, client, respond):
-        await ack()
-        try:
-            async with asyncio.timeout(10):
-                await agent.brain.command(client, command, respond)
-        except Exception as exc:
-            logger.warning("Company brain unavailable (%s)", type(exc).__name__)
-            await respond(text="I couldn't verify the source or your access. Please try again.")
 
     @app.command("/cancel")
     async def handle_cancel(ack, command, respond):

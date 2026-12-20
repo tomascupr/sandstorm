@@ -91,7 +91,8 @@ def _guide(member: bool) -> list[dict]:
                 section(
                     "I learn decisions, owners, processes and facts from internal public channels "
                     "I join. Ask /brain in a DM to see sources or turn a decision into a plan. "
-                    "Source authors and admins can correct or forget entries."
+                    "Source authors and admins can correct or forget entries.",
+                    accessory=button("Browse knowledge", "sandstorm_browse", "recent"),
                 ),
             ]
         )
