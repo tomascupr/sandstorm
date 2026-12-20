@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from dotenv import dotenv_values
 
 from sandstorm.cli import cli
+from sandstorm.cli_project import upsert_env_file
 
 
 @pytest.fixture
@@ -39,6 +40,36 @@ def test_named_project_next_steps_are_shell_safe_and_check_status_before_running
     assert shlex.split(change_dir) == ["cd", directory]
     assert shlex.quote(directory) in result.output
     assert result.output.index("ds doctor") < result.output.index('ds "')
+
+
+def test_env_update_preserves_unrelated_duplicates_comments_and_mixed_quotes(tmp_path):
+    env = tmp_path / ".env"
+    original = (
+        "# Existing project settings\n"
+        "export OTHER='keep spaces'\n"
+        'DUPLICATE="first"\n'
+        "DUPLICATE='second # still part of the value'\n"
+        "UNQUOTED=original\n"
+    )
+    env.write_text(original + 'CHANGE="old"\nCHANGE=older\n')
+    new_value = "we're keeping \\ backslashes"
+    assert upsert_env_file(env, "CHANGE", new_value)
+    updated = env.read_text()
+    assert updated.startswith(original)
+    assert updated.count("CHANGE=") == 2 and "old" not in updated
+    assert dotenv_values(env)["CHANGE"] == new_value
+    assert not upsert_env_file(env, "CHANGE", new_value)
+    assert env.read_text() == updated
+
+
+def test_deferred_init_preserves_parent_env_and_writes_no_credentials(runner, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('TEAM="Product"\nDUPLICATE=old\nDUPLICATE=latest\n')
+    previous = env.read_bytes()
+    result = runner.invoke(cli, ["init"], input="\n\n\n")
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "general-assistant" / ".env").exists()
+    assert env.read_bytes() == previous
 
 
 @pytest.mark.parametrize("http", [True, False])
