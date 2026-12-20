@@ -10,7 +10,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 logger = logging.getLogger(__name__)
@@ -55,6 +55,22 @@ class TriggerDefinition:
     emoji: str | None = None
     channels: tuple[str, ...] = ()
 
+    def next_fire(self, after: datetime) -> datetime | None:
+        """Return the next occurrence, or None for finished and non-cron triggers."""
+        if self.type != "cron":
+            return None
+        from croniter import CroniterBadDateError, croniter
+
+        # Cover croniter's full supported year range (1970 through 2099).
+        dates = croniter(self.schedule or "", after, max_years_between_matches=130)
+        try:
+            return dates.get_next(datetime)
+        except CroniterBadDateError:
+            # A finite schedule may be finished. An impossible date such as
+            # February 31 has no previous occurrence either and must fail validation.
+            dates.get_prev(datetime, start_time=after + timedelta(seconds=1))
+            return None
+
 
 def load_triggers(sandstorm_config: Mapping[str, object]) -> list[TriggerDefinition]:
     """Parse + validate the `triggers` section of sandstorm.json.
@@ -67,8 +83,6 @@ def load_triggers(sandstorm_config: Mapping[str, object]) -> list[TriggerDefinit
         return []
     if not isinstance(raw, list):
         raise ValueError("sandstorm.json 'triggers' must be a list")
-
-    from croniter import croniter  # lazy import keeps the module import cheap
 
     seen_names: set[str] = set()
     seen_paths: set[str] = set()
@@ -93,11 +107,16 @@ def load_triggers(sandstorm_config: Mapping[str, object]) -> list[TriggerDefinit
 
         if ttype == "cron":
             schedule = entry.get("schedule")
-            if not isinstance(schedule, str) or not croniter.is_valid(schedule):
-                raise ValueError(f"trigger {name!r} has invalid cron schedule: {schedule!r}")
-            triggers.append(
-                TriggerDefinition(name=name, type="cron", prompt=prompt, schedule=schedule)
-            )
+            trigger = TriggerDefinition(name=name, type="cron", prompt=prompt, schedule=schedule)
+            try:
+                if not isinstance(schedule, str):
+                    raise ValueError
+                trigger.next_fire(datetime.now(UTC))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(
+                    f"trigger {name!r} has invalid cron schedule {schedule!r}"
+                ) from exc
+            triggers.append(trigger)
         elif ttype == "webhook":
             path = entry.get("path")
             if not isinstance(path, str) or not _PATH_PATTERN.match(path):
@@ -311,22 +330,15 @@ async def start_cron_scheduler(
     if not cron_triggers:
         return None
 
-    from croniter import croniter
-
     async def _loop() -> None:
         while True:
             now = datetime.now(UTC)
-            # Compute the next fire instant for each cron trigger, pick the
-            # earliest, sleep to it, fire all triggers due within a 1-second
-            # tolerance (covers schedule coincidences and sub-second drift).
             next_times: list[tuple[datetime, TriggerDefinition]] = []
             for trigger in cron_triggers:
-                nxt = croniter(trigger.schedule or "", now).get_next(datetime)
-                # croniter returns naive datetimes when base is naive; we pass
-                # UTC, so `get_next` returns tz-aware UTC.
-                if nxt.tzinfo is None:
-                    nxt = nxt.replace(tzinfo=UTC)
-                next_times.append((nxt, trigger))
+                if nxt := trigger.next_fire(now):
+                    next_times.append((nxt, trigger))
+            if not next_times:
+                return
             next_times.sort(key=lambda pair: pair[0])
             earliest = next_times[0][0]
             sleep_seconds = max(0.0, (earliest - datetime.now(UTC)).total_seconds())
@@ -337,8 +349,8 @@ async def start_cron_scheduler(
                 return
             due_cutoff = datetime.now(UTC)
             for fire_time, trigger in next_times:
-                # 1-second tolerance for co-scheduled triggers
-                if (fire_time - due_cutoff).total_seconds() > 1.0:
+                # Firing early would also schedule the same occurrence on the next loop.
+                if fire_time > due_cutoff:
                     break
                 try:
                     await fire(trigger)

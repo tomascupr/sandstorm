@@ -8,6 +8,7 @@ cover the pure logic so we can iterate on it quickly.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -62,7 +63,8 @@ class TestLoadTriggers:
         )
         assert triggers[0].schedule == "* * * * *"
 
-    def test_invalid_cron_rejected(self):
+    @pytest.mark.parametrize("schedule", ["not a cron", "0 0 31 2 *", None])
+    def test_invalid_cron_rejected(self, schedule):
         with pytest.raises(ValueError, match="invalid cron schedule"):
             load_triggers(
                 {
@@ -70,12 +72,27 @@ class TestLoadTriggers:
                         {
                             "name": "bad",
                             "type": "cron",
-                            "schedule": "not a cron",
+                            "schedule": schedule,
                             "prompt": "x",
                         }
                     ]
                 }
             )
+
+    @pytest.mark.parametrize(
+        ("schedule", "expected"),
+        [
+            ("0 0 29 2 *", datetime(2028, 2, 29, tzinfo=UTC)),
+            ("0 0 1 1 * 0 2099", datetime(2099, 1, 1, tzinfo=UTC)),
+            # Standard cron accepts a matching weekday OR day of the month.
+            ("0 0 30 2 MON", datetime(2026, 2, 2, tzinfo=UTC)),
+            ("0 0 1 1 * 0 2022", None),
+        ],
+    )
+    def test_calendar_validity_uses_real_occurrences(self, schedule, expected):
+        config = {"name": "rare", "type": "cron", "schedule": schedule, "prompt": "draft"}
+        [trigger] = load_triggers({"triggers": [config]})
+        assert trigger.next_fire(datetime(2026, 1, 1, tzinfo=UTC)) == expected
 
     def test_parses_webhook_with_secret(self):
         triggers = load_triggers(
@@ -338,6 +355,39 @@ class TestVerifyWebhookSecret:
 
 
 class TestStartCronScheduler:
+    def test_expired_schedules_do_not_stop_or_duplicate_adjacent_fires(self, monkeypatch):
+        class Clock(datetime):
+            current = datetime(2026, 1, 1, tzinfo=UTC)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current
+
+        calls = []
+
+        async def advance(seconds):
+            if Clock.current.second >= 2:
+                raise asyncio.CancelledError
+            assert seconds == 1
+            Clock.current += timedelta(seconds=seconds)
+
+        async def record(trigger):
+            calls.append((trigger.name, Clock.current.second))
+
+        async def exercise():
+            triggers = [
+                TriggerDefinition("past", "cron", "old", schedule="0 0 1 1 * 0 2022"),
+                TriggerDefinition("first", "cron", "one", schedule="* * * * * 1"),
+                TriggerDefinition("second", "cron", "two", schedule="* * * * * 2"),
+            ]
+            task = await start_cron_scheduler(triggers, record)
+            await task
+
+        monkeypatch.setattr("sandstorm.triggers.datetime", Clock)
+        monkeypatch.setattr("sandstorm.triggers.asyncio.sleep", advance)
+        asyncio.run(exercise())
+        assert calls == [("first", 1), ("second", 2)]
+
     def test_returns_none_with_no_cron_triggers(self):
         async def _do() -> None:
             result = await start_cron_scheduler([], lambda t: asyncio.sleep(0))
