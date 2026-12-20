@@ -48,6 +48,29 @@ def _disable_dotenv(monkeypatch):
 
 
 class TestCli:
+    @pytest.mark.parametrize(
+        ("typo", "expected"), [("demoo", "demo"), ("slak", "slack"), ("docter", "doctor")]
+    )
+    def test_command_typo_does_not_start_a_live_task(
+        self, typo, expected, test_env_no_auth, monkeypatch
+    ):
+        seen = {}
+        monkeypatch.setattr(
+            "sandstorm.sandbox.run_agent_in_sandbox", _make_fake_run_agent_in_sandbox(seen)
+        )
+        runner = CliRunner()
+        result = runner.invoke(cli, [typo])
+        assert result.exit_code == 2 and f"ds {expected}" in result.output
+        assert f"ds query {typo}" in result.output and not seen
+        assert runner.invoke(cli, ["query", typo]).exit_code == 0
+        assert seen["prompt"] == typo
+
+    @pytest.mark.parametrize("word", ["help", "version"])
+    def test_bare_help_and_version_never_run_a_task(self, word):
+        runner = CliRunner()
+        result = runner.invoke(cli, [word])
+        assert result.exit_code == 0 and result.output == runner.invoke(cli, ["--" + word]).output
+
     def test_bare_prompt_defaults_to_query(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
         monkeypatch.setenv("E2B_API_KEY", "e2b-test-key")

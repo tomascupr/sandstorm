@@ -7,6 +7,7 @@ import shlex
 import sys
 import urllib.request
 from datetime import UTC, datetime
+from difflib import get_close_matches
 from pathlib import Path
 
 import click
@@ -30,10 +31,21 @@ from .triggers import TriggerDefinition, load_triggers, render_prompt
 
 
 class _DefaultQueryGroup(click.Group):
-    """Click group that treats unknown first arguments as query prompts."""
+    """Keep shorthand prompts without billing an obvious command typo."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        if args and args[0] not in self.commands and not args[0].startswith("-"):
+        if len(args) == 1 and args[0] in {"help", "version"}:
+            args = ["--" + args[0]]
+        elif args and args[0] not in self.commands and not args[0].startswith("-"):
+            word = args[0]
+            if word.isascii() and word.isalpha() and not ctx.resilient_parsing:
+                match = get_close_matches(word.lower(), self.commands, n=1, cutoff=0.8)
+                if match:
+                    raise click.UsageError(
+                        f"Did you mean 'ds {match[0]}'? No task was started. "
+                        f"Use 'ds query {word}' to send that word as a prompt.",
+                        ctx,
+                    )
             args.insert(0, "query")
         return super().parse_args(ctx, args)
 

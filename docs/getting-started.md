@@ -57,9 +57,11 @@ Use `--force` only if you intend to replace existing starter files.
 
 ## Run a task and keep the result
 
-**Live tasks can incur sandbox and model charges.** Check command names
-with `ds --help` first. Sandstorm treats an unrecognized command name as
-a prompt. From the new project, try a small text file.
+**Live tasks can incur sandbox and model charges.** Check commands with
+`ds --help`. Sandstorm suggests a correction for a close misspelling.
+Other unrecognized words are shorthand prompts. Use `ds query "…"` to
+send a prompt that looks like a command. Try a small text file in the
+new project.
 
 ```bash
 printf '%s\n' 'Jo owns the scanner test. Support approval is still open.' > pilot-notes.txt
