@@ -462,6 +462,22 @@ class TestBuildAgentConfigMcpWhitelist:
             }
         }
 
+    @pytest.mark.parametrize("token", [None, "", "  "])
+    def test_empty_bearer_is_never_sent_to_an_mcp_server(self, monkeypatch, token):
+        if token is None:
+            monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("LINEAR_API_KEY", token)
+        headers = {"authorization": "Bearer ${LINEAR_API_KEY:-}"}
+        cfg = {"mcp_servers": {"linear": {"type": "http", "headers": headers}}}
+        config, _ = _build_agent_config(_req(), cfg, {})
+        assert config["mcp_servers"] == {}
+        headers["authorization"] = "Bearer ${LINEAR_API_KEY}"
+        with pytest.raises(ValueError, match="requires environment variable LINEAR_API_KEY"):
+            _build_agent_config(_req(), cfg, {})
+        config, _ = _build_agent_config(_req(allowed_tools=[]), cfg, {})
+        assert config["mcp_servers"] == {}
+
     def test_resolves_empty_env_var_as_empty_string(self, monkeypatch):
         monkeypatch.setenv("LINEAR_API_KEY", "")
         cfg = {"mcp_servers": {"linear": {"env": {"LINEAR_API_KEY": "${LINEAR_API_KEY}"}}}}

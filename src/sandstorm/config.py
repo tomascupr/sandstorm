@@ -293,6 +293,27 @@ def mcp_server_allowed(name: str, allowed_tools: list[str] | None) -> bool:
     )
 
 
+def _bearer_configured(name: str, server: Any) -> bool:
+    """Skip optional HTTP integrations before the SDK can start an OAuth flow."""
+    headers = server.get("headers") if isinstance(server, dict) else None
+    if not isinstance(headers, dict):
+        return True
+    for header, value in headers.items():
+        if header.lower() != "authorization" or not isinstance(value, str):
+            continue
+        scheme, _, token = value.partition(" ")
+        match = _MCP_ENV_VAR_PATTERN.fullmatch(token.strip())
+        if scheme.lower() != "bearer" or not match:
+            continue
+        key = match["name"]
+        if os.environ.get(key, match["default"] or "").strip():
+            continue
+        if match["default"] == "":
+            return False
+        raise ValueError(f"mcp_servers.{name} requires environment variable {key} to be set")
+    return True
+
+
 def resolve_mcp_servers(
     servers: dict[str, Any] | None,
     *,
@@ -306,7 +327,9 @@ def resolve_mcp_servers(
     return {
         name: _resolve_mcp_placeholders(server, name)
         for name, server in servers.items()
-        if (allowed is None or name in allowed) and mcp_server_allowed(name, allowed_tools)
+        if (allowed is None or name in allowed)
+        and mcp_server_allowed(name, allowed_tools)
+        and _bearer_configured(name, server)
     }
 
 

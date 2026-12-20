@@ -167,7 +167,10 @@ project, channel rules and Slack approval settings. Use a credential with
 only the permissions you need.
 
 In any server setting, `${NAME}` requires an environment variable and
-`${NAME:-default}` supplies a fallback for an unset variable. The request's
+`${NAME:-default}` supplies a fallback for an unset variable. A bearer
+authorization header of `Bearer ${NAME}` requires a nonempty token. With
+`Bearer ${NAME:-}`, Sandstorm skips the server entirely if the token is
+missing or blank. The request's
 `allowed_mcp_servers` selects which definitions get resolved. The
 [tool list](#tool-access) separately controls which calls can run.
 See [custom MCP servers](custom-mcps.md) for manual setup.
