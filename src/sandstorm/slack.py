@@ -240,7 +240,7 @@ class SlackAgent:
             return
         # A delayed stop for a previous message must not kill its successor.
         timestamps = event.get("streaming_message_ts") or []
-        if active.stream_ts and timestamps and active.stream_ts not in timestamps:
+        if timestamps and active.stream_ts not in timestamps:
             return
         if event.get("event_ts") and Decimal(event["event_ts"]) < Decimal(active.event_ts):
             return

@@ -286,6 +286,39 @@ def test_concurrent_followup_uses_new_session(workspace, monkeypatch):
     assert w.runs[1][2]["sandbox_id"] == "sandbox-1"
 
 
+def test_stop_for_a_finished_stream_cannot_cancel_its_follow_up(workspace, monkeypatch):
+    preparing = asyncio.Event()
+    run_ids = []
+
+    async def run(request, run_id, **kwargs):
+        run_ids.append(run_id)
+        preparing.set()
+        await cancellation.cancellation_event(run_id).wait()
+        yield json.dumps({"type": "error", "error": "cancelled by user"})
+
+    monkeypatch.setattr(slack, "run_agent_in_sandbox", run)
+    reply = message(channel="C1", thread_ts="100.001", ts="105.123")
+    stop = {
+        "type": "agent_session_stopped",
+        "user": "U2",
+        "channel": "C1",
+        "thread_ts": "100.001",
+        "event_ts": "106.001",
+    }
+
+    async def send():
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(workspace.dispatch(reply))
+            await preparing.wait()
+            await workspace.dispatch({**stop, "streaming_message_ts": ["105.005"]}, event_id="Ev2")
+            assert not cancellation.is_cancelled(run_ids[0])
+            await workspace.dispatch({**stop, "streaming_message_ts": []}, event_id="Ev3")
+            await task
+
+    asyncio.run(send())
+    assert "<@U2>" in workspace.api("chat.postMessage")[0]["text"]
+
+
 def test_native_stop_is_thread_scoped_and_cancels_once(workspace, monkeypatch):
     w = workspace
     started = asyncio.Event()
