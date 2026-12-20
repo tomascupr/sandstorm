@@ -23,6 +23,7 @@ from .sandbox import run_agent_in_sandbox
 from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
 from .slack_context import prepare_request
+from .slack_decisions import decision_request
 from .slack_manifest import load_manifest
 from .slack_search import (
     Evidence,
@@ -296,18 +297,20 @@ class SlackAgent:
                     # Explicit search is read-only. For normal follow-ups, prior files
                     # count too, so a question about a report can still use the tools.
                     _, explicit = search_intent(prompt, files=bool(event.get("files")))
+                    decision = decision_request(prompt) if not reaction else None
                     request, binary = await prepare_request(
                         client,
                         event=event,
-                        prompt=prompt,
+                        prompt=decision.instruction if decision else prompt,
                         team_id=tenant,
                         user_id=user_id,
                         bot_user_id=context.get("bot_user_id", ""),
-                        thread_ts=thread_ts,
+                        # The selected decision has its own verified context.
+                        thread_ts=event["ts"] if decision else thread_ts,
                         model_override=self.models.get((tenant, channel, user_id)),
                         shared=shared,
                         warnings=warnings,
-                        read_files=not explicit or bool(reaction),
+                        read_files=not decision and (not explicit or bool(reaction)),
                     )
                     sources = []
                     if (
@@ -577,6 +580,31 @@ def create_slack_app(
     @app.action("sandstorm_open_source")
     async def open_source(ack):
         await ack()
+
+    @app.action(re.compile(r"^sandstorm_decision_(plan|check)$"))
+    async def review_decision(ack, body, client, context, respond):
+        await ack()
+        team = context.get("team_id") or ""
+        user = (body.get("user") or {}).get("id") or ""
+        trigger = body.get("trigger_id")
+        if trigger and already_seen(f"decision:{team}:{trigger}"):
+            return
+        try:
+            async with asyncio.timeout(10):
+                event = await agent.brain.open_decision_dm(client, team, user, body["actions"][0])
+        except Exception:
+            logger.warning("Could not start a private decision review")
+            event = None
+        if event:
+            await agent.turn(
+                event, client, context, prompt=event["text"], user_id=user, shared=False
+            )
+        elif body.get("response_url"):
+            await respond(
+                text="I couldn't start the review. Try /brain in a direct message.",
+                response_type="ephemeral",
+                replace_original=False,
+            )
 
     @app.action(re.compile(r"^sandstorm_tool_(approve|decline)$"))
     async def decide_tool(ack, body, context, respond):

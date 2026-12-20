@@ -90,6 +90,7 @@ class Evidence:
     kind: str = "message"
     fact_id: str | None = None
     corrected: bool = False
+    thread_ts: str | None = None
 
     @property
     def date(self) -> str:

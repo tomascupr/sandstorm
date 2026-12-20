@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .brain import BrainStore, Fact
 from .brain_extract import ClassificationUnavailable, classify, local_candidate, model_available
+from .slack_decisions import DecisionRequest, decision_buttons, decision_request, recent_replies
 from .slack_search import (
     Evidence,
     live_search,
@@ -28,7 +29,8 @@ _TS = re.compile(r"[0-9]{1,12}\.[0-9]{1,6}")
 _FILTER = re.compile(r'(?:^|\s)(?:-?\w+:\S|[<"][#@]|"\S|-\w)', re.I)
 _HELP = (
     "Use /brain to see recent decisions, owners, processes and facts. "
-    "Try /brain launch or /brain owner. The author or a workspace admin can use "
+    "Try /brain launch or /brain owner. DM me Plan ID to draft a rollout or Check ID "
+    "to review replies to a decision. The author or a workspace admin can use "
     "/brain correct ID new text or /brain forget ID. Editing or deleting the source in "
     "Slack also updates the brain."
 )
@@ -273,7 +275,14 @@ class SlackBrain:
             if not url or self.store.get(team, fact.id) != fact:
                 return None
             return Evidence(
-                channel, ts, url, text[:1500], fact.kind, fact.id, bool(fact.corrected_by)
+                channel,
+                ts,
+                url,
+                text[:1500],
+                fact.kind,
+                fact.id,
+                bool(fact.corrected_by),
+                thread_ts=message.get("thread_ts") or ts,
             )
         except Exception as exc:
             if (getattr(exc, "response", None) or {}).get("error") == "message_not_found":
@@ -386,17 +395,143 @@ class SlackBrain:
 
         facts = self.store.search(team, raw, limit=_MAX_SOURCES)
         sources = await self._verified(client, team, facts)
-        blocks = source_blocks(sources)
+        blocks = []
+        for item, block in zip(sources, source_blocks(sources), strict=True):
+            blocks.append(block)
+            if item.kind == "decision" and item.fact_id:
+                blocks.append(decision_buttons(team, user_id, item.fact_id))
         if not blocks:
             await respond(text=f"No matching, accessible company knowledge yet. {_HELP}")
             return
         blocks.append({"type": "section", "text": {"type": "plain_text", "text": _HELP}})
         await respond(text="Company brain", blocks=blocks, response_type="ephemeral")
 
+    async def open_decision_dm(self, client, team: str, user: str, action: dict) -> dict | None:
+        """Start a thread with the clicking member, regardless of the slash command channel."""
+        verb = action["action_id"].rsplit("_", 1)[-1]
+        value = (action.get("value") or "").split(":")
+        if (
+            not self.enabled
+            or not self.path.is_file()
+            or len(value) != 3
+            or value[:2] != [team, user]
+            or not re.fullmatch(r"[UW][A-Z0-9]+", user)
+        ):
+            return None
+        prompt = f"{verb.capitalize()} {value[-1]}"
+        intent = decision_request(prompt)
+        if not intent or not await _member(client, team, user):
+            return None
+        fact = self.store.get(team, intent.fact_id)
+        if not fact or fact.kind != "decision" or not await self._verified(client, team, [fact]):
+            return None
+        # chat:write opens the bot's 1:1 conversation when addressed to a user ID.
+        title = "Progress check" if intent.check else "Rollout plan"
+        result = await client.chat_postMessage(
+            channel=user, text=f"{title} for decision {fact.id}. I'll reply in this thread."
+        )
+        channel = result.get("channel") or ""
+        ts = result.get("ts") or ""
+        if not re.fullmatch(r"D[A-Z0-9]+", channel) or not _TS.fullmatch(ts):
+            return None
+        return {
+            "type": "message",
+            "channel_type": "im",
+            "channel": channel,
+            "ts": ts,
+            "user": user,
+            "text": prompt,
+        }
+
+    async def _reply(self, client, team: str, channel: str, message: dict) -> Evidence | None:
+        ts = message["ts"]
+        if self.store.source_hidden(team, channel, ts):
+            return None
+        if not await _member(client, team, message["user"]):
+            return None
+        # A correction or explicit forget also applies to an update in the thread.
+        fact = self.store.get_source(team, channel, ts)
+        if fact:
+            return await self._read(client, fact)
+        permalink = await client.chat_getPermalink(channel=channel, message_ts=ts)
+        url = source_url(permalink.get("permalink", ""), channel, ts)
+        if not url:
+            return None
+        return Evidence(channel, ts, url, message["text"].strip()[:1500], "update")
+
+    async def _decision_sources(
+        self, client, team: str, event: dict, decision: DecisionRequest
+    ) -> list[Evidence]:
+        """A DM or the decision's channel can receive the verified plan and updates."""
+        if not self.enabled or not self.path.is_file():
+            return []
+        fact = self.store.get(team, decision.fact_id)
+        channel = event["channel"]
+        dm = channel.startswith("D") and event.get("channel_type", "im") == "im"
+        if (
+            not fact
+            or fact.kind != "decision"
+            or (not dm and channel != fact.channel_id)
+            or not await _member(client, team, event["user"])
+        ):
+            return []
+        sources = await self._verified(client, team, [fact])
+        if not decision.check or not sources:
+            return sources
+        thread = sources[0].thread_ts
+        if not thread or not _TS.fullmatch(thread):
+            return []
+        page = await client.conversations_replies(
+            channel=fact.channel_id,
+            ts=thread,
+            oldest=fact.message_ts,
+            inclusive=False,
+            limit=100,
+        )
+        # Replies arrive oldest first. A truncated page can omit the latest blocker.
+        if (
+            not isinstance(page.get("messages"), list)
+            or page.get("has_more")
+            or (page.get("response_metadata") or {}).get("next_cursor")
+        ):
+            return []
+        replies = recent_replies(
+            page["messages"],
+            team=team,
+            channel=fact.channel_id,
+            thread_ts=thread,
+            decision_ts=fact.message_ts,
+            event_ts=event["ts"],
+        )
+        updates = await asyncio.gather(
+            *(self._reply(client, team, fact.channel_id, reply) for reply in replies)
+        )
+        if self.store.get(team, fact.id) != fact:
+            return []
+        return sources + [source for source in updates if source]
+
     async def lookup(
         self, client, team: str, event: dict, prompt: str, *, shared: bool
     ) -> list[Evidence] | None:
         """Return evidence for the audience. None means the turn was handled privately."""
+        decision = decision_request(prompt)
+        if decision:
+            if not shared and self.enabled:
+                try:
+                    async with asyncio.timeout(10):
+                        sources = await self._decision_sources(client, team, event, decision)
+                    if sources:
+                        return sources
+                except Exception:
+                    logger.warning("Could not verify the decision thread")
+            await private_sources(
+                client,
+                event,
+                [],
+                "I couldn't verify this decision here. Use /brain in a DM to find a current "
+                "decision ID, then send Plan ID or Check ID in the DM or its source channel.",
+            )
+            return None
         query, explicit = search_intent(prompt, files=bool(event.get("files")))
         if query is None:
             return []
@@ -462,6 +597,10 @@ class SlackBrain:
         prompt: str = "",
     ) -> bool:
         """During inference a person can edit, revoke, or remove a source."""
+        if decision := decision_request(prompt):
+            if not event or event.get("user") != user:
+                return False
+            return sources == await self._decision_sources(client, team, event, decision)
         live = [source for source in sources if not source.fact_id]
         if live:
             if not event or event.get("user") != user:

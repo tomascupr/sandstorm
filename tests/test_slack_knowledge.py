@@ -69,8 +69,8 @@ def ask(**changes):
     return message("What did we decide about Atlas?", ts="1720002000.000001", **changes)
 
 
-@pytest.fixture
-def w(monkeypatch, tmp_path):
+@pytest.fixture(name="w")
+def knowledge_workspace(monkeypatch, tmp_path):
     w = Workspace(monkeypatch, tmp_path)
     w.events = [{**SUCCESS, "result": "Here is the decision [1]."}]
     w.responses["conversations.info"] = lambda p: {"channel": public(p["channel"])}

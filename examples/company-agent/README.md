@@ -40,6 +40,17 @@ The check runs when you ask. If you started from a private company brain answer,
 the decision and evidence that belong in the destination thread. Include the Slack permalink
 for a clickable reference. The file turn uses the thread and supplied material.
 
+## Check the decision privately
+
+If learning is enabled, post the decision as a human in a joined internal public channel.
+Use `/brain lockers` and choose **DM me a plan**. Sandstorm opens a private review of
+the decision with a link back to Slack. This read-only turn produces text.
+
+After Jo posts the test result as a human reply to the decision, choose **DM me a progress
+check**. You can also send `Check ID` to Sandstorm using the decision ID shown in
+`/brain`. The check reads up to four recent eligible replies and cites them. It cannot
+confirm approval in another channel. If Support has yet to reply, approval stays open.
+
 ## Try a one-time approval
 
 For a short draft, start the bot with `SANDSTORM_SLACK_APPROVAL_TOOLS=Write ds slack start`.
