@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from . import cancellation
 from .config import load_sandstorm_config
 from .memory import memory_store
-from .slack_access import full_member, is_admin, tenant_id
+from .slack_access import full_member, is_admin, public_membership, tenant_id
 from .slack_approvals import approval_tools
 from .slack_blocks import button, excerpt, plain, section
 from .slack_brain import brain_enabled
@@ -21,6 +23,73 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _MAX_PERSONAL = 12
+
+
+async def suggest_prompts(
+    client, channel: str, *, team: str | None = None, thread_ts: str | None = None, entities=()
+):
+    """Show a channel shortcut only after confirming the context is public and internal."""
+    if not channel:
+        return
+    # Slack rejects runtime suggestions when agent_view defines static prompts.
+    prompts = [
+        {
+            "title": "Analyze a spreadsheet",
+            "message": "Analyze a spreadsheet for changes and outliers. Ask me for the file "
+            "if it's missing, then show how you checked the numbers.",
+        },
+        {
+            "title": "Compare options",
+            "message": "Compare two options with sources and recommend one. "
+            "Ask me what I'm deciding first.",
+        },
+        {
+            "title": "Build a rollout plan",
+            "message": "Build a rollout plan with owners and checkpoints. "
+            "Ask me what we decided first.",
+        },
+    ]
+    if search_enabled():
+        channel_id = next(
+            (
+                item.get("value")
+                for item in entities
+                if isinstance(item, dict)
+                and item.get("type") == "slack#/types/channel_id"
+                and re.fullmatch(r"C[A-Z0-9]+", str(item.get("value")))
+            ),
+            None,
+        )
+        if channel_id:
+            try:
+                async with asyncio.timeout(2):
+                    if (
+                        not team
+                        or not brain_enabled()
+                        or not await public_membership(client, team, channel_id)
+                    ):
+                        channel_id = None
+            except TimeoutError:
+                channel_id = None
+        prompts.insert(
+            0,
+            {
+                "title": "Search this channel" if channel_id else "Search Slack",
+                "message": (
+                    f"Search Slack: in:<#{channel_id}> decisions"
+                    if channel_id
+                    else "Search Slack: latest launch decisions"
+                ),
+            },
+        )
+    try:
+        await client.assistant_threads_setSuggestedPrompts(
+            channel_id=channel,
+            prompts=prompts,
+            **({"thread_ts": thread_ts} if thread_ts else {}),
+        )
+    except Exception as exc:
+        logger.warning("Could not set Slack suggestions (%s)", type(exc).__name__)
 
 
 def _header(text: str) -> dict:

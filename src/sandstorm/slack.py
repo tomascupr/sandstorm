@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from . import cancellation, telemetry
-from .app_home import publish_home_view, register_home_actions
+from .app_home import publish_home_view, register_home_actions, suggest_prompts
 from .models import QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
@@ -31,7 +31,6 @@ from .slack_search import (
     Evidence,
     citation_block,
     references,
-    search_enabled,
     search_intent,
     sensitive,
 )
@@ -530,62 +529,13 @@ def create_slack_app(
     async def handle_stop(event, context):
         agent.stop(event, context)
 
-    async def suggest(client, channel: str, *, thread_ts: str | None = None, entities=()):
-        if not channel:
-            return
-        # Slack rejects runtime suggestions when agent_view defines static prompts.
-        prompts = [
-            {
-                "title": "Analyze a spreadsheet",
-                "message": "Analyze a spreadsheet for changes and outliers. Ask me for the file "
-                "if it's missing, then show how you checked the numbers.",
-            },
-            {
-                "title": "Compare options",
-                "message": "Compare two options with sources and recommend one. "
-                "Ask me what I'm deciding first.",
-            },
-            {
-                "title": "Build a rollout plan",
-                "message": "Build a rollout plan with owners and checkpoints. "
-                "Ask me what we decided first.",
-            },
-        ]
-        if search_enabled():
-            channel_id = next(
-                (
-                    item.get("value")
-                    for item in entities
-                    if item.get("type") == "slack#/types/channel_id"
-                    and re.fullmatch(r"C[A-Z0-9]+", str(item.get("value")))
-                ),
-                None,
-            )
-            prompts.insert(
-                0,
-                {
-                    "title": "Search this channel" if channel_id else "Search Slack",
-                    "message": (
-                        f"Search Slack: in:<#{channel_id}> decisions"
-                        if channel_id
-                        else "Search Slack: latest launch decisions"
-                    ),
-                },
-            )
-        try:
-            await client.assistant_threads_setSuggestedPrompts(
-                channel_id=channel,
-                prompts=prompts,
-                **({"thread_ts": thread_ts} if thread_ts else {}),
-            )
-        except Exception as exc:
-            logger.warning("Could not set Slack suggestions (%s)", type(exc).__name__)
-
     # Keep old installations usable during the one-way agent_view migration.
     @app.event(re.compile(r"^assistant_thread_(started|context_changed)$"))
     async def legacy_start(event, client):
         thread = event.get("assistant_thread") or {}
-        await suggest(client, thread.get("channel_id", ""), thread_ts=thread.get("thread_ts"))
+        await suggest_prompts(
+            client, thread.get("channel_id", ""), thread_ts=thread.get("thread_ts")
+        )
 
     @app.event("app_context_changed")
     async def app_context_changed(event):
@@ -664,7 +614,9 @@ def create_slack_app(
     async def handle_app_home_opened(event, client, context):
         if event.get("tab") == "messages":
             entities = (event.get("context") or {}).get("entities") or []
-            await suggest(client, event.get("channel"), entities=entities)
+            await suggest_prompts(
+                client, event.get("channel"), team=context.get("team_id"), entities=entities
+            )
         elif event.get("tab") == "home":
             await publish_home_view(
                 client,

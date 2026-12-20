@@ -379,7 +379,15 @@ class SlackBrain:
         """Return evidence for the audience. None means the turn was handled privately."""
         decision = decision_request(prompt)
         if decision:
-            if not shared and self.enabled:
+            if not self.enabled:
+                await private_sources(
+                    client,
+                    event,
+                    [],
+                    "Company knowledge is disabled. Share the decision in this thread instead.",
+                )
+                return None
+            if not shared:
                 try:
                     async with asyncio.timeout(10):
                         sources = await self._decision_sources(client, team, event, decision)

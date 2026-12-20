@@ -424,11 +424,25 @@ def test_suggest_search_only_for_the_channel_open_right_now(workspace, monkeypat
     w = workspace
     event = {"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": "messages"}
     entity = {"type": "slack#/types/channel_id", "value": "C123"}
+    info = {
+        "id": "C123",
+        "is_channel": True,
+        "is_member": True,
+        "is_private": False,
+        "is_archived": False,
+        "is_shared": False,
+        "context_team_id": "T1",
+    }
+    w.responses["conversations.info"] = {"channel": info}
     w.send({**event, "context": {"entities": [entity]}})
     w.send(event, event_id="Ev2")
+    for flag in ("is_private", "is_shared"):
+        w.responses["conversations.info"] = {"channel": {**info, flag: True}}
+        w.send({**event, "context": {"entities": [entity]}}, event_id=flag)
     monkeypatch.setenv("SANDSTORM_SLACK_SEARCH", "0")
     w.send(event, event_id="Ev3")
-    channel, generic, disabled = w.api("assistant.threads.setSuggestedPrompts")
+    channel, generic, private, shared, disabled = w.api("assistant.threads.setSuggestedPrompts")
+    assert private == shared == generic
     assert len(channel["prompts"]) == 4
     assert "in:<#C123>" in channel["prompts"][0]["message"]
     assert generic["prompts"][0]["title"] == "Search Slack" and "C123" not in str(generic)

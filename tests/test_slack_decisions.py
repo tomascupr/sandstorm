@@ -110,6 +110,15 @@ def test_private_buttons_and_progress_check(w, decision):
     assert not w.api("assistant.search.context")
 
 
+def test_disabled_learning_does_not_offer_an_uninstalled_brain_command(w, decision, monkeypatch):
+    monkeypatch.setenv("SANDSTORM_SLACK_BRAIN", "0")
+    w.app = slack.create_slack_app(process_before_response=True)
+    w.send(message(f"Plan {decision.id}"), event_id="disabled")
+    [notice] = w.api("chat.postEphemeral")
+    assert "disabled" in notice["text"] and "/brain" not in notice["text"]
+    assert not w.runs
+
+
 def test_progress_check_can_attribute_a_first_person_update(w, decision):
     w.responses["users.info"] = lambda p: {
         "user": member(p["user"], profile={"display_name": "Emma" if p["user"] == "U4" else ""})
