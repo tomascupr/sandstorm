@@ -324,7 +324,10 @@ def run_socket_mode(bot_token: str | None = None, app_token: str | None = None) 
 
     async def _start():
         handler = AsyncSocketModeHandler(app, app_token)
-        await handler.start_async()
+        try:
+            await handler.start_async()
+        finally:
+            await handler.close_async()
 
     asyncio.run(_start())
 

@@ -26,6 +26,24 @@ def workspace(monkeypatch, tmp_path):
     return Workspace(monkeypatch, tmp_path)
 
 
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, ConnectionError])
+def test_socket_mode_closes_the_real_http_session_on_exit(monkeypatch, failure):
+    from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+
+    clients = []
+
+    async def interrupted(handler):
+        clients.append(handler.client)
+        raise failure
+
+    monkeypatch.setattr(slack.telemetry, "init", lambda: None)
+    monkeypatch.setattr(AsyncSocketModeHandler, "start_async", interrupted)
+    with pytest.raises(failure):
+        slack.run_socket_mode(bot_token="xoxb-fake", app_token="xapp-fake")
+    [client] = clients
+    assert client.closed and client.aiohttp_client_session.closed
+
+
 def test_top_level_dm_native_session_and_deduplication(workspace):
     w = workspace
     w.send(message())
