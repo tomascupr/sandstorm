@@ -1,11 +1,13 @@
-# ![Sandstorm. Build the AI that runs your company. Own it.](docs/assets/sandstorm.svg)
+![Sandstorm. Build the AI that runs your company. Own it.](docs/assets/sandstorm.svg)
 
-**Sandstorm is an open-source AI teammate for Slack.** It builds a company brain
-from the internal public channels you invite it to. Ask what your team decided
-and get links to the original messages. Give it two spreadsheets and get back
-a CSV of what changed. You host the app and decide which actions need approval.
+# Your open-source AI teammate in Slack
 
-[**Try the demo**](#try-it-without-keys) · [Slack setup](docs/slack.md#install-a-test-app) · [Compare agents](docs/comparison.md) · [Docs](docs/README.md)
+Sandstorm builds a company brain from the internal public channels you invite
+it to. Ask what your team decided and get links to the original messages.
+Give it two spreadsheets and get back a CSV of what changed. You host the app
+and decide which actions need approval.
+
+[**Try it**](#try-it-without-keys) · [Slack setup](docs/slack.md#install-a-test-app) · [Compare](docs/comparison.md) · [Docs](docs/README.md)
 
 ## Can we launch on 18 May?
 
