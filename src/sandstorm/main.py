@@ -36,6 +36,7 @@ from .models import MAX_INPUT_FILES, MAX_TEXT_BYTES, QueryRequest
 from .outcome import RunOutcome
 from .sandbox import run_agent_in_sandbox
 from .slack_routes import router as slack_router
+from .slack_routes import slack_background
 from .store import build_config_snapshot, run_store
 from .telemetry import (
     get_tracer,
@@ -108,7 +109,7 @@ async def lifespan(app: FastAPI):
     if not _WEBHOOK_SECRET:
         logger.warning("SANDSTORM_WEBHOOK_SECRET is unset. Webhook verification is disabled.")
     try:
-        async with active_triggers(app, load_sandstorm_config()):
+        async with active_triggers(app, load_sandstorm_config()), slack_background():
             yield
     finally:
         _auto_deregister_webhook(registration)

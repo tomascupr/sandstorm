@@ -181,6 +181,7 @@ async def prepare_request(
     model_override: str | None,
     warnings: list[str],
     read_files: bool = True,
+    tool_limit: list[str] | None = None,
 ) -> tuple[QueryRequest, dict[str, bytes]]:
     """Read only this thread. File turns include event files even without history access."""
     channel = event["channel"]
@@ -239,4 +240,10 @@ async def prepare_request(
         request.allowed_tools = [
             t for t in profile["allowed_tools"] if tools is None or t in tools
         ]
+    if tool_limit is not None:
+        # A scheduled task can narrow the destination's tools, never add new ones.
+        tools = request.allowed_tools
+        if tools is None:
+            tools = config.get("allowed_tools")
+        request.allowed_tools = [t for t in tool_limit if tools is None or t in tools]
     return request, binary_files

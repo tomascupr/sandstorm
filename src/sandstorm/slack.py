@@ -11,10 +11,13 @@ from typing import TYPE_CHECKING
 
 from . import store, telemetry
 from .app_home import publish_home_view, register_home_actions, suggest_prompts
+from .routines import RoutineStore
 from .slack_access import tenant_id
 from .slack_agent import SlackAgent
 from .slack_brain_ui import register_brain, review_notice
 from .slack_commands import register_commands
+from .slack_routine_ui import RoutineUI
+from .slack_routines import RoutineWorker, running_routines
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
@@ -35,12 +38,20 @@ def create_slack_app(
     token = bot_token or os.environ.get("SLACK_BOT_TOKEN")
     if not token:
         raise ValueError("Set SLACK_BOT_TOKEN before starting Sandstorm.")
-    app = AsyncApp(
+
+    class SandstormApp(AsyncApp):
+        sandstorm_routines: RoutineWorker
+
+    app = SandstormApp(
         token=token,
         signing_secret=signing_secret or os.environ.get("SLACK_SIGNING_SECRET"),
         process_before_response=process_before_response,
     )
     agent = SlackAgent()
+    worker = RoutineWorker(app.client, agent, RoutineStore())
+    app.sandstorm_routines = worker
+    routines = RoutineUI(worker.store)
+    routines.register(app)
     seen: dict[str, float] = {}
 
     def already_seen(event_id: str) -> bool:
@@ -86,13 +97,16 @@ def create_slack_app(
                 )
                 return
             prompt = "Summarize the attached files and highlight anything that needs attention."
+        shared = bool(body.get("is_ext_shared_channel") or event.get("is_ext_shared_channel"))
+        if await routines.handle(client, event, context, prompt, shared=shared):
+            return
         await agent.turn(
             event,
             client,
             context,
             prompt=prompt,
             user_id=user_id,
-            shared=bool(body.get("is_ext_shared_channel") or event.get("is_ext_shared_channel")),
+            shared=shared,
         )
 
     @app.event("app_mention")
@@ -128,13 +142,16 @@ def create_slack_app(
         kind = event["type"]
         if not team:
             return
-        if kind == "app_uninstalled":
-            agent.brain.invalidate(team)
-            return
         if kind == "member_left_channel" and event.get("user") != context.get("bot_user_id"):
             return
         channel = event.get("old_channel_id") or event.get("channel_id") or event.get("channel")
-        if channel and isinstance(channel, str):
+        if kind == "app_uninstalled":
+            channel = ""
+        elif not channel or not isinstance(channel, str):
+            return
+        try:
+            worker.purge(team, channel)
+        finally:
             agent.brain.invalidate(team, channel)
 
     @app.event("agent_session_stopped")
@@ -325,7 +342,8 @@ def run_socket_mode(bot_token: str | None = None, app_token: str | None = None) 
     async def _start():
         handler = AsyncSocketModeHandler(app, app_token)
         try:
-            await handler.start_async()
+            async with running_routines(app):
+                await handler.start_async()
         finally:
             await handler.close_async()
 
@@ -360,10 +378,11 @@ def run_http_mode(
         return JSONResponse({"status": "ok"})
 
     starlette_app = Starlette(
+        lifespan=lambda _: running_routines(app),
         routes=[
             Route("/slack/events", endpoint=endpoint, methods=["POST"]),
             Route("/health", endpoint=health, methods=["GET"]),
-        ]
+        ],
     )
     logger.info("Starting Sandstorm Slack bot in HTTP mode on %s:%d", host, port)
     uvicorn.run(starlette_app, host=host, port=port)

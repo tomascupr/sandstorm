@@ -153,6 +153,14 @@ def _guide(member: bool) -> list[dict]:
     if approval_tools():
         tips.append("Some tools need your approval. Check the request in Slack before it expires.")
     blocks = [_header("Try a task"), section("\n\n".join(tips))]
+    if member:
+        blocks.append(
+            section(
+                "Schedule a task or reminder in Messages. Try “Remind me in 30 minutes to "
+                "review the forecast”. You can check the time and destination before saving.",
+                accessory=button("My routines", "sandstorm_routines_home", "list"),
+            )
+        )
     if brain_enabled() and member:
         blocks.extend(
             [

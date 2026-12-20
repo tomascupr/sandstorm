@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -53,6 +54,20 @@ async def slack_events(request: Request):
     # Delegate to slack-bolt (handles signature verification, URL verification, events)
     handler = await _get_handler()
     return await handler.handle(request)
+
+
+@asynccontextmanager
+async def slack_background():
+    if not (
+        os.getenv("SLACK_BOT_TOKEN") and os.getenv("SLACK_SIGNING_SECRET") and _slack_installed()
+    ):
+        yield
+        return
+    from .slack_routines import running_routines
+
+    handler = await _get_handler()
+    async with running_routines(handler.app):
+        yield
 
 
 def _slack_installed() -> bool:

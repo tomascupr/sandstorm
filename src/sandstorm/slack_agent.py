@@ -22,6 +22,7 @@ from .slack_approvals import SlackApprovals
 from .slack_brain import SlackBrain
 from .slack_context import memory_revision, prepare_request, select_memories
 from .slack_decisions import decision_request
+from .slack_routines import routine_tools
 from .slack_search import (
     Evidence,
     citation_block,
@@ -80,6 +81,7 @@ class _Turn:
     prompt: str
     shared: bool
     reaction: str | None
+    routine: bool
 
     @property
     def channel(self) -> str:
@@ -100,7 +102,7 @@ class _Task:
 
 def _resume(turn: _Turn, task: _Task) -> str | None:
     """Resolve both IDs under the thread lock, after checking the current audience."""
-    if task.sources:
+    if task.sources or turn.routine:
         return None
     prior = store.run_store.find_thread_session(turn.tenant, turn.channel, turn.thread_ts)
     if (
@@ -175,7 +177,8 @@ class SlackAgent:
         """A private reply ends the turn here, before creating a sandbox or run record."""
         event, prompt = turn.event, turn.prompt
         _, explicit = search_intent(prompt, files=bool(event.get("files")))
-        decision = decision_request(prompt) if not turn.reaction else None
+        interactive = not (turn.reaction or turn.routine)
+        decision = decision_request(prompt) if interactive else None
         notices: list[str] = []
         request, binary = await prepare_request(
             client,
@@ -188,16 +191,19 @@ class SlackAgent:
             thread_ts=event["ts"] if decision else turn.thread_ts,
             model_override=self.models.get((turn.tenant, turn.channel, turn.user)),
             warnings=notices,
-            read_files=not decision and (not explicit or bool(turn.reaction)),
+            read_files=not turn.routine and not decision and (not explicit or bool(turn.reaction)),
+            tool_limit=routine_tools() if turn.routine else None,
         )
         sources = []
-        if not turn.reaction and not (binary or request.files):
+        if interactive and not (binary or request.files):
             sources = await self.brain.lookup(
                 client, turn.workspace, event, prompt, shared=turn.shared
             )
             if sources is None:
                 return None
-        if sources:
+        if turn.routine:
+            request._memories = ()
+        elif sources:
             request._memories = ()
             request.allowed_tools = []
         else:
@@ -270,7 +276,7 @@ class SlackAgent:
             async for line in run_agent_in_sandbox(
                 request,
                 run_id,
-                keep_alive=not sources,
+                keep_alive=not (sources or turn.routine),
                 sandbox_id=sandbox_id,
                 sandbox_id_out=sandbox_ids,
                 binary_files=task.binary_files or None,
@@ -322,7 +328,9 @@ class SlackAgent:
             duration = outcome.finish(
                 store.run_store,
                 run_id,
-                sandbox_id=sandbox_ids[0] if sandbox_ids and not sources else None,
+                sandbox_id=sandbox_ids[0]
+                if sandbox_ids and not (sources or turn.routine)
+                else None,
             )
 
         blocks = None
@@ -350,11 +358,12 @@ class SlackAgent:
         shared: bool,
         trigger_ts: str | None = None,
         reaction: str | None = None,
-    ) -> None:
+        routine: bool = False,
+    ) -> bool:
         tenant = tenant_id(context)
         workspace = context.get("team_id")
         if not tenant or not workspace or not user_id or not event.get("ts"):
-            return
+            return False
         turn = _Turn(
             event=event,
             tenant=tenant,
@@ -364,6 +373,7 @@ class SlackAgent:
             prompt=prompt,
             shared=shared,
             reaction=reaction,
+            routine=routine,
         )
         channel, thread_ts = turn.channel, turn.thread_ts
         key = (workspace, channel, thread_ts)
@@ -394,13 +404,14 @@ class SlackAgent:
                 work = asyncio.create_task(self._prepare(client, turn))
                 task = await cancellation.wait_unless_cancelled(work, cancelled)
                 if task is None:
-                    return
+                    return False
                 with telemetry.get_tracer().start_as_current_span(
                     "slack.turn", attributes={"sandstorm.request_id": run_id}
                 ) as span:
                     result = await self._run(client, turn, task, active, cancelled)
                     if result.error:
                         telemetry.set_span_error(span, RuntimeError("Slack agent run failed"))
+                    return not result.error
             except Exception as exc:
                 logger.error(
                     "[%s] Could not process Slack request (%s)", run_id, type(exc).__name__
@@ -410,6 +421,7 @@ class SlackAgent:
                         **thread,
                         text=f"I couldn't finish. Give the app owner run ID {run_id}.",
                     )
+                return False
             finally:
                 cancellation.unregister_run(run_id)
                 self.active.pop(key, None)
