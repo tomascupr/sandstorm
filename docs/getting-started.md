@@ -47,7 +47,9 @@ Set credentials in your shell or in the new project's private `.env`.
 Exported values take precedence. Sandstorm leaves the parent directory's
 `.env` behind. Keep credentials out of version control.
 
-`ds doctor` checks the configuration and contacts configured services.
+`ds doctor` checks `sandstorm.json` and resolves the settings for MCP servers
+enabled by the default tool policy. It never starts those servers. It also
+checks configured services, including E2B and Slack when available.
 `ds doctor --deep` also creates a temporary sandbox and uses E2B credits.
 For scripted setup, `ds init --list` shows the catalog and
 `ds init research-brief my-brief` creates a named project without prompts.

@@ -242,7 +242,7 @@ def cli() -> None:
     Start a local project
       ds init                   Choose a starter and set up credentials.
       cd general-assistant      Enter the default starter directory.
-      ds doctor                 Check provider, sandbox and Slack status.
+      ds doctor                 Check project settings and connected services.
       ds "Draft a launch plan"  Run a live task in an E2B sandbox.
 
     \b
@@ -429,9 +429,10 @@ def upgrade(yes: bool) -> None:
     help="Also spin up a throwaway E2B sandbox and run a command (costs E2B credits).",
 )
 def doctor(deep: bool) -> None:
-    """Check provider, sandbox and Slack status.
+    """Check project settings, provider, sandbox and Slack status.
 
-    Contacts configured services. Use --deep to test sandbox execution.
+    Checks enabled MCP settings locally and contacts configured services.
+    Use --deep to test sandbox execution.
     """
     load_dotenv()
     from .doctor import print_check_table, run_checks

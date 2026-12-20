@@ -1,8 +1,11 @@
 """Tests for the `ds doctor` preflight."""
 
 import asyncio
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from click.testing import CliRunner
 
 from sandstorm.cli import cli
@@ -69,6 +72,48 @@ class TestRunChecks:
 
 
 class TestDoctorCli:
+    @pytest.mark.parametrize(
+        ("config", "problem"),
+        [
+            ("{", "JSON syntax"),
+            ('{"allowed_tools":false}', "allowed_tools"),
+            ('{"channels":{"C1":{"allowed_tools":"Read"}}}', "channel C1"),
+        ],
+    )
+    def test_bad_project_fails_even_with_working_services(self, config, problem, test_env_no_auth):
+        Path("sandstorm.json").write_text(config)
+        with (
+            patch("sandstorm.doctor._probe_anthropic", return_value=(True, "OK")),
+            patch("sandstorm.doctor._probe_e2b", return_value=(True, "OK")),
+        ):
+            result = CliRunner().invoke(cli, ["doctor"])
+        assert result.exit_code == 1
+        assert "sandstorm.json" in result.output and problem in result.output
+
+    def test_requires_only_active_server_settings(self, monkeypatch, test_env_no_auth):
+        monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN", raising=False)
+        runner = CliRunner()
+        assert runner.invoke(cli, ["init", "code-review"]).exit_code == 0
+        monkeypatch.chdir("code-review")
+        with (
+            patch("sandstorm.doctor._probe_anthropic", return_value=(True, "OK")),
+            patch("sandstorm.doctor._probe_e2b", return_value=(True, "OK")),
+        ):
+            missing = runner.invoke(cli, ["doctor"])
+            assert missing.exit_code == 1 and "GITHUB_PERSONAL_ACCESS_TOKEN" in missing.output
+            monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "local-placeholder")
+            valid = runner.invoke(cli, ["doctor"])
+            assert valid.exit_code == 0 and "local-placeholder" not in valid.output
+            monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN")
+            path = Path("sandstorm.json")
+            config = json.loads(path.read_text())
+            config["allowed_tools"] = ["Read"]
+            path.write_text(json.dumps(config))
+            disabled = runner.invoke(cli, ["doctor"])
+            assert (
+                disabled.exit_code == 0 and "GITHUB_PERSONAL_ACCESS_TOKEN" not in disabled.output
+            )
+
     def test_doctor_exits_nonzero_when_checks_fail(self, monkeypatch):
         monkeypatch.setattr("sandstorm.cli.load_dotenv", lambda: None)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)

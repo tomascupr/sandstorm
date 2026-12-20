@@ -45,6 +45,24 @@ def print_check_table(checks: list[Check], header: str = "Preflight") -> bool:
     return all_passed
 
 
+def _check_project() -> Check:
+    """Check the default task locally, without connecting to any MCP server."""
+    from .config import load_sandstorm_config, resolve_mcp_servers
+
+    try:
+        project = load_sandstorm_config()
+        if project is None:
+            return Check("Project", True, "Built-in defaults (no sandstorm.json)")
+        servers = resolve_mcp_servers(
+            project.get("mcp_servers"), allowed_tools=project.get("allowed_tools")
+        )
+    except ValueError as exc:
+        return Check("sandstorm.json", False, str(exc), "Check the project file and its .env.")
+    count = len(servers or {})
+    detail = f"{count} enabled MCP {'server' if count == 1 else 'servers'} (configuration only)"
+    return Check("sandstorm.json", True, detail)
+
+
 async def run_checks(*, deep: bool = False) -> list[Check]:
     """Return an ordered list of checks.
 
@@ -81,7 +99,8 @@ async def run_checks(*, deep: bool = False) -> list[Check]:
                 )
             )
 
-    # 3. E2B credentials
+    checks.append(_check_project())
+
     e2b_key = os.environ.get("E2B_API_KEY", "")
     if not e2b_key:
         checks.append(
@@ -108,17 +127,14 @@ async def run_checks(*, deep: bool = False) -> list[Check]:
             )
         )
 
-        # 4. Optional: throwaway sandbox probe
         if deep and ok:
             deep_check = await _probe_sandbox(e2b_key)
             checks.append(deep_check)
 
-    # 5. Slack (optional — only when SLACK_BOT_TOKEN is configured)
     slack_token = os.environ.get("SLACK_BOT_TOKEN", "")
     if slack_token:
         checks.extend(_probe_slack(slack_token))
 
-    # 6. Optional: OpenTelemetry endpoint reachability
     otel_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     if otel_endpoint:
         ok, msg = _probe_url(otel_endpoint, timeout=3)

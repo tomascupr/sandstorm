@@ -251,16 +251,6 @@ def _resolve_mcp_placeholders(value: Any, server_name: str) -> Any:
     return _MCP_ENV_VAR_PATTERN.sub(replace, value)
 
 
-def _resolve_mcp_servers(mcp_servers: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Resolve env placeholders in effective MCP server definitions."""
-    if mcp_servers is None:
-        return None
-    return {
-        server_name: _resolve_mcp_placeholders(server_config, server_name)
-        for server_name, server_config in mcp_servers.items()
-    }
-
-
 def load_sandstorm_config() -> dict | None:
     """Load sandstorm.json from the project root if it exists.
 
@@ -303,6 +293,23 @@ def mcp_server_allowed(name: str, allowed_tools: list[str] | None) -> bool:
     )
 
 
+def resolve_mcp_servers(
+    servers: dict[str, Any] | None,
+    *,
+    allowed_tools: list[str] | None,
+    allowed_servers: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Share the runner's permission filtering and placeholder checks with preflight."""
+    if servers is None:
+        return None
+    allowed = set(allowed_servers) if allowed_servers is not None else None
+    return {
+        name: _resolve_mcp_placeholders(server, name)
+        for name, server in servers.items()
+        if (allowed is None or name in allowed) and mcp_server_allowed(name, allowed_tools)
+    }
+
+
 def _build_agent_config(
     request: QueryRequest,
     sandstorm_config: dict,
@@ -331,18 +338,12 @@ def _build_agent_config(
     # integration must neither require a key nor send its configuration to E2B.
     allowed_tools_from_request = request.allowed_tools is not None
     allowed_tools = _first_defined(request.allowed_tools, sandstorm_config.get("allowed_tools"))
-    mcp_servers = sandstorm_config.get("mcp_servers")
-    if mcp_servers is not None and request.allowed_mcp_servers is not None:
-        allowed = set(request.allowed_mcp_servers)
-        mcp_servers = {k: v for k, v in mcp_servers.items() if k in allowed}
-    if mcp_servers and allowed_tools is not None:
-        mcp_servers = {
-            name: server
-            for name, server in mcp_servers.items()
-            if mcp_server_allowed(name, allowed_tools)
-        }
     _refresh_project_dotenv()
-    mcp_servers = _resolve_mcp_servers(mcp_servers)
+    mcp_servers = resolve_mcp_servers(
+        sandstorm_config.get("mcp_servers"),
+        allowed_tools=allowed_tools,
+        allowed_servers=request.allowed_mcp_servers,
+    )
 
     # Merge extra agents first, then apply whitelist to combined result
     agents_config = sandstorm_config.get("agents")
