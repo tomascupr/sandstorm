@@ -213,7 +213,7 @@ async def _probe_sandbox(api_key: str) -> Check:
                 await sbx.kill()
 
 
-def _probe_slack(bot_token: str) -> list[Check]:
+def _probe_slack(bot_token: str, *, http: bool = False) -> list[Check]:
     """Verify the bot token + installed scopes via auth.test."""
     try:
         req = urllib.request.Request(
@@ -223,6 +223,7 @@ def _probe_slack(bot_token: str) -> list[Check]:
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode())
+            scopes_header = resp.headers.get("x-oauth-scopes", "")
     except Exception as exc:
         return [
             Check(
@@ -254,39 +255,90 @@ def _probe_slack(bot_token: str) -> list[Check]:
         )
     ]
 
-    # Scope probe: list installed scopes from the bot token endpoint
-    # auth.test doesn't return scopes; use apps.connections.open workaround or skip.
-    # Bolt's manifest is the source of truth — we just check SLACK_SIGNING_SECRET.
-    signing_secret = os.environ.get("SLACK_SIGNING_SECRET", "")
+    from .slack_approvals import approval_tools
+    from .slack_brain import brain_enabled, daily_limit, model_available
+    from .slack_manifest import load_manifest
+    from .slack_search import search_enabled
+
+    try:
+        scopes = load_manifest(search=search_enabled(), brain=brain_enabled())["oauth_config"][
+            "scopes"
+        ]
+    except ImportError:
+        checks.append(
+            Check(
+                name="Slack dependencies",
+                passed=False,
+                detail="missing Slack extra",
+                hint="Install the Slack extra with uv sync --extra slack.",
+            )
+        )
+        return checks
+    actual = {part.strip() for part in scopes_header.split(",") if part.strip()}
+    missing = sorted(set(scopes["bot"]) - set(scopes.get("bot_optional", [])) - actual)
     checks.append(
         Check(
-            name="SLACK_SIGNING_SECRET",
-            passed=len(signing_secret) >= 32,
-            detail="OK" if len(signing_secret) >= 32 else f"len={len(signing_secret)}",
-            hint=(
-                "Copy the signing secret from your Slack app's Basic Information page."
-                if len(signing_secret) < 32
-                else ""
-            ),
+            name="Slack bot scopes",
+            passed=not missing,
+            detail=("missing " + ", ".join(missing) if missing else "all required scopes granted")
+            if scopes_header
+            else "Slack did not return the scope header",
+            hint="Review ds slack manifest, update the existing app and reinstall it.",
         )
     )
 
-    # Socket Mode app-level token (optional, only if using Socket Mode)
+    if search_enabled():
+        checks.append(
+            Check(
+                name="Public Slack search",
+                passed=True,
+                detail="optional scope granted"
+                if "search:read.public" in actual
+                else "optional scope missing, using thread and available knowledge",
+            )
+        )
+    try:
+        rules = approval_tools()
+        limit = daily_limit()
+    except ValueError as exc:
+        checks.append(Check(name="Slack configuration", passed=False, detail=str(exc)))
+    else:
+        checks.append(
+            Check(
+                name="Tool approvals",
+                passed=True,
+                detail=f"{len(rules)} rule(s)" if rules else "off",
+            )
+        )
+        if brain_enabled():
+            checks.append(
+                Check(
+                    name="Company brain",
+                    passed=not limit or model_available(),
+                    detail=f"up to {limit} classifications per UTC day" if limit else "local only",
+                    hint="Configure a brain model endpoint and key or set the daily limit to 0.",
+                )
+            )
+
     app_token = os.environ.get("SLACK_APP_TOKEN", "")
-    if app_token:
+    if http or not app_token:
+        valid = len(os.environ.get("SLACK_SIGNING_SECRET", "")) >= 32
+        checks.append(
+            Check(
+                name="SLACK_SIGNING_SECRET",
+                passed=valid,
+                detail="HTTP" if valid else "missing or short",
+                hint="Set the signing secret for HTTP, or set SLACK_APP_TOKEN for Socket Mode.",
+            )
+        )
+    else:
+        valid = app_token.startswith("xapp-")
         checks.append(
             Check(
                 name="SLACK_APP_TOKEN format",
-                passed=app_token.startswith("xapp-"),
-                detail="starts with xapp-"
-                if app_token.startswith("xapp-")
-                else f"prefix: {app_token[:5]}",
-                hint=(
-                    "App-level tokens start with xapp-. Generate at api.slack.com"
-                    " under 'Basic Information' → 'App-Level Tokens'."
-                    if not app_token.startswith("xapp-")
-                    else ""
-                ),
+                passed=valid,
+                detail="Socket Mode" if valid else "expected xapp-",
+                hint="Create an app-level token with connections:write in Basic Information.",
             )
         )
 

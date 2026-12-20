@@ -414,8 +414,11 @@ def create_slack_app(
     from slack_bolt.async_app import AsyncApp
     from slack_bolt.response import BoltResponse
 
+    token = bot_token or os.environ.get("SLACK_BOT_TOKEN")
+    if not token:
+        raise ValueError("Set SLACK_BOT_TOKEN before starting Sandstorm.")
     app = AsyncApp(
-        token=bot_token or os.environ.get("SLACK_BOT_TOKEN"),
+        token=token,
         signing_secret=signing_secret or os.environ.get("SLACK_SIGNING_SECRET"),
         process_before_response=process_before_response,
     )
@@ -901,9 +904,7 @@ def run_socket_mode(bot_token: str | None = None, app_token: str | None = None) 
     app = create_slack_app(bot_token=bot_token)
     app_token = app_token or os.environ.get("SLACK_APP_TOKEN")
     if not app_token:
-        raise RuntimeError(
-            "SLACK_APP_TOKEN is required for Socket Mode — set it in .env or pass via --app-token"
-        )
+        raise RuntimeError("Set SLACK_APP_TOKEN in .env for Socket Mode.")
 
     logger.info("Starting Sandstorm Slack bot in Socket Mode...")
 

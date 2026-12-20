@@ -1480,53 +1480,71 @@ def slack() -> None:
     """Sandstorm Slack bot."""
 
 
+def _slack_manifest(http_url: str | None, search: bool, brain: bool) -> str:
+    from .slack_manifest import render_manifest
+
+    try:
+        return render_manifest(http_url=http_url, search=search, brain=brain)
+    except ImportError as exc:
+        raise click.ClickException("Install the Slack extra with uv sync --extra slack") from exc
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--http-url") from exc
+
+
+@slack.command("manifest")
+@click.option("--http-url", help="Full HTTPS endpoint, e.g. https://example.org/slack/events.")
+@click.option("--search/--no-search", default=True, help="Offer optional public Slack search.")
+@click.option("--brain/--no-brain", default=True, help="Learn from joined public channels.")
+def slack_manifest(http_url: str | None, search: bool, brain: bool) -> None:
+    """Print the Slack manifest for review or installation. Defaults to Socket Mode."""
+    click.echo(_slack_manifest(http_url, search, brain), nl=False)
+
+
 @slack.command("setup")
-def slack_setup() -> None:
-    """Interactive setup wizard — creates Slack app and saves tokens to .env."""
+@click.option("--search/--no-search", default=True, help="Offer optional public Slack search.")
+@click.option("--brain/--no-brain", default=True, help="Learn from joined public channels.")
+def slack_setup(search: bool, brain: bool) -> None:
+    """Open Slack's app creation wizard for Socket Mode and save tokens to .env."""
     import urllib.parse
     import webbrowser
 
     load_dotenv()
-
-    # Try multiple locations: package data, CWD
-    candidates = [
-        Path(__file__).resolve().parent / "slack-manifest.yaml",  # package data
-        Path.cwd() / "slack-manifest.yaml",  # CWD
-    ]
-    manifest_path = next((p for p in candidates if p.exists()), None)
-    if manifest_path is None:
-        click.echo("Error: slack-manifest.yaml not found", err=True)
-        raise SystemExit(1)
-
-    manifest_content = manifest_path.read_text()
+    manifest_content = _slack_manifest(None, search, brain)
 
     click.echo("\n  Sandstorm Slack Bot Setup")
     click.echo("  " + "-" * 25 + "\n")
+    if brain:
+        click.echo(
+            "  Sandstorm learns topics and source links in public channels it joins.\n"
+            "  Review docs/slack.md and let members know before inviting it.\n"
+            "  To skip channel learning, use ds slack setup --no-brain.\n"
+        )
 
     # Step 1: Open browser with manifest
     encoded = urllib.parse.quote(manifest_content)
     create_url = f"https://api.slack.com/apps?new_app=1&manifest_yaml={encoded}"
 
     click.echo("  Step 1: Create your Slack app (opens browser)")
-    click.echo(f"  -> {create_url[:80]}...")
-    click.echo()
     click.echo('  Select your workspace and click "Create".')
     click.echo('  Then click "Install to Workspace" and approve.\n')
 
     try:
-        webbrowser.open(create_url)
-    except Exception:
-        click.echo("  (Could not open browser — use the URL above)\n", err=True)
+        opened = webbrowser.open(create_url)
+    except webbrowser.Error:
+        opened = False
+    if not opened:
+        click.echo(f"  Open this URL to create your app:\n{create_url}\n")
 
     # Step 2: Collect tokens
-    click.echo("  Step 2: Copy your tokens\n")
+    click.echo("  Step 2: Copy the bot token from OAuth & Permissions.")
+    click.echo("  In Basic Information, generate an app-level token with connections:write.\n")
 
-    bot_token = click.prompt("  Bot Token (xoxb-...)", type=str).strip()
+    bot_token = click.prompt("  Bot Token (xoxb-...)", hide_input=True).strip()
     if not bot_token.startswith("xoxb-"):
         click.echo("Error: Bot token should start with 'xoxb-'", err=True)
         raise SystemExit(1)
 
-    app_token = click.prompt("  App Token (xapp-...)", type=str).strip()
+    app_token = click.prompt("  App Token (xapp-...)", hide_input=True).strip()
     if not app_token.startswith("xapp-"):
         click.echo("Error: App token should start with 'xapp-'", err=True)
         raise SystemExit(1)
@@ -1550,20 +1568,16 @@ def slack_setup() -> None:
             click.echo(f"  Icon bundled at: {icon_path}\n")
     except ImportError:
         click.echo(
-            "\n  Warning: slack-sdk not installed — skipping connectivity test.",
+            "\n  The Slack SDK is unavailable. Skipped the connection check.",
             err=True,
         )
-        click.echo('  Install with: pip install "duvo-sandstorm[slack]"\n', err=True)
-    except Exception as exc:
-        click.echo(f"\n  Warning: Could not verify token: {exc}", err=True)
+        click.echo("  Run uv sync --extra slack.\n", err=True)
+    except Exception:
+        click.echo("\n  Could not verify the bot token. Check it with ds slack verify.", err=True)
 
-    # Step 4: Collect signing secret (required for HTTP mode + slash-command verification)
-    click.echo(
-        "  Signing secret (Basic Information → Signing Secret on your app page).\n"
-        "  Required for Slack slash commands and HTTP mode."
-    )
+    click.echo("  Signing secret is only needed for HTTP mode. Press Return to skip.")
     signing_secret = click.prompt(
-        "  Signing Secret", type=str, default="", show_default=False
+        "  Signing Secret", hide_input=True, default="", show_default=False
     ).strip()
     if signing_secret and len(signing_secret) < 32:
         click.echo(
@@ -1572,33 +1586,29 @@ def slack_setup() -> None:
             err=True,
         )
 
-    # Step 5: Save to .env
+    # Save to .env
     env_path = str(Path.cwd() / ".env")
-    set_key(env_path, "SLACK_BOT_TOKEN", bot_token)
-    set_key(env_path, "SLACK_APP_TOKEN", app_token)
-    saved_vars = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"]
+    settings = {"SLACK_BOT_TOKEN": bot_token, "SLACK_APP_TOKEN": app_token}
     if signing_secret:
-        set_key(env_path, "SLACK_SIGNING_SECRET", signing_secret)
-        saved_vars.append("SLACK_SIGNING_SECRET")
-    click.echo(f"  Saved {', '.join(saved_vars)} to .env\n")
+        settings["SLACK_SIGNING_SECRET"] = signing_secret
+    settings["SANDSTORM_SLACK_SEARCH"] = "1" if search else "0"
+    settings["SANDSTORM_SLACK_BRAIN"] = "1" if brain else "0"
+    for key, value in settings.items():
+        set_key(env_path, key, value)
+    os.chmod(env_path, 0o600)
+    click.echo(f"  Saved {', '.join(settings)} to .env\n")
+    click.echo("  Run ds slack verify to check the installed scopes and transport.")
 
-    # Slash commands require the `commands` bot scope. If the user is upgrading
-    # from a pre-v0.9 install, they need to reinstall so Slack re-grants scopes.
-    click.echo(
-        "  Note: Sandstorm v0.9+ adds slash commands (/remember, /forget,\n"
-        "  /memories, /model). If you're upgrading an existing install, reinstall\n"
-        "  the app in your workspace to pick up the new `commands` scope.\n"
-    )
-
-    # Step 6: Optionally start
     if click.confirm("  Start the bot now?", default=True):
+        os.environ.update(settings)
         click.echo()
         _do_slack_start_socket()
 
 
 @slack.command("verify")
-def slack_verify() -> None:
-    """Run the Slack-only subset of `ds doctor`: bot token, signing secret, app token."""
+@click.option("--http", is_flag=True, help="Check HTTP even when a Socket Mode token is set.")
+def slack_verify(http: bool) -> None:
+    """Verify bot auth and granted scopes, then check local transport settings."""
     load_dotenv()
     from .doctor import Check, _probe_slack, print_check_table
 
@@ -1613,7 +1623,7 @@ def slack_verify() -> None:
         print_check_table([missing], header="Slack preflight")
         raise SystemExit(1)
 
-    if not print_check_table(_probe_slack(slack_token), header="Slack preflight"):
+    if not print_check_table(_probe_slack(slack_token, http=http), header="Slack preflight"):
         raise SystemExit(1)
 
 
@@ -1638,12 +1648,9 @@ def slack_start(use_http: bool, host: str, port: int) -> None:
 
             run_http_mode(host=host, port=port)
         except ImportError as exc:
-            click.echo(
-                "Error: Slack dependencies not installed."
-                ' Run: pip install "duvo-sandstorm[slack]"',
-                err=True,
-            )
-            raise SystemExit(1) from exc
+            raise click.ClickException("Install Slack with uv sync --extra slack.") from exc
+        except (RuntimeError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
     else:
         _do_slack_start_socket()
 
@@ -1655,11 +1662,9 @@ def _do_slack_start_socket() -> None:
 
         run_socket_mode()
     except ImportError as exc:
-        click.echo(
-            'Error: Slack dependencies not installed. Run: pip install "duvo-sandstorm[slack]"',
-            err=True,
-        )
-        raise SystemExit(1) from exc
+        raise click.ClickException("Install Slack with uv sync --extra slack.") from exc
+    except (RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
     except KeyboardInterrupt as exc:
         click.echo("Interrupted.", err=True)
         raise SystemExit(130) from exc
