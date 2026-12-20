@@ -1,0 +1,61 @@
+# From a Slack decision to a rollout plan
+
+A team decides to pilot pickup lockers for 20 customers. Jo has a scanner test to run.
+Support still needs to approve the launch. Turn the decision into a file, then check what
+changed after the test. The [example decision](decision.json) and link are fictional.
+
+## Preview without credentials
+
+From the repository root, render the same prompt the Slack reaction would send.
+
+```bash
+uv sync --locked --extra slack
+source .venv/bin/activate
+cd examples/company-agent
+ds trigger test rollout --dry-run --fixture decision.json
+```
+
+The preview shows the decision inside a `trigger_value` element. It stops before model
+inference, sandbox creation and delivery. Keep `--dry-run` for an offline preview.
+
+## Try it in a Slack test channel
+
+Live runs use your model provider and E2B account. Follow the [Slack setup guide](../../docs/slack.md)
+from this directory. Use a test app and invite it to the channel. The [configuration](sandstorm.json)
+enables only the Skill, Read and Write tools. It has no integrations for changing external systems.
+
+1. Replace `CEXAMPLE01` in both JSON files with the test channel ID. Keep the channel list
+   populated so the reaction works only where you expect it. Start with `ds slack start`.
+2. Post the decision text as a new message. React to it with `:clipboard:` or reply in its
+   thread with **@Sandstorm Thread only: Draft a rollout plan file from the decision above.**
+   Either route requests a file visible in the thread. Use one route per draft.
+3. Expect a Markdown plan with Jo's deadline, both launch conditions and the source.
+   Eli's availability is a suggestion. The team has yet to confirm coverage.
+4. In the same thread, send **@Sandstorm Thread only: Check the rollout against this update
+   and make a new file. Jo passed all 20 test scans on 14 May. Support hasn't replied.**
+   The test should be closed and Support approval should still block the launch. If the
+   earlier plan is unavailable, attach a copy to the request.
+
+The check runs when you ask. If you started from a private company brain answer, share only
+the decision and evidence that belong in the destination thread. Include the Slack permalink
+for a clickable reference. The file turn uses the thread and supplied material.
+
+## Try a one-time approval
+
+For a short draft, start the bot with `SANDSTORM_SLACK_APPROVAL_TOOLS=Write ds slack start`.
+The person requesting the file can inspect the input and approve or decline that write.
+The draft is visible to the thread if the write succeeds and the upload completes.
+Approval covers the file write alone. Support still needs to approve the launch.
+Sandstorm declines calls it cannot preview safely, including previews over 2,400 characters.
+The skill instructs the agent to stop if the write is declined. The approval setting applies
+to tools and cannot prevent a model from sending text replies to the thread.
+
+## Reuse the skill
+
+Copy [decision-to-rollout](skills/decision-to-rollout/SKILL.md) into a directory of the
+same name under your project's `skills_dir`. Keep your existing permissions and review
+which tools you want to enable. Slack file turns in this example explicitly allow `Skill`.
+For clients that support the [Agent Skills format](https://agentskills.io/specification),
+the Markdown file is self-contained.
+[OpenBot's import API](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/api/openapi/skills.yaml#L273-L322)
+accepts a single `SKILL.md`. The trigger and Slack delivery settings stay in Sandstorm.

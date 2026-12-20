@@ -1,0 +1,8 @@
+{
+  "channel": { "id": "CEXAMPLE01" },
+  "reaction": "clipboard",
+  "message": {
+    "user": "UEXAMPLE01",
+    "text": "Decision: Pilot pickup lockers at North depot for 20 customers on 18 May 2027. Jo owns the scanner test due 14 May. Launch requires a passing test and Support approval. Eli suggested covering support on 17 May. <https://example.org/#locker-pilot|Decision note from 11 May>"
+  }
+}
