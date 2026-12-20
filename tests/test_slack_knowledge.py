@@ -356,6 +356,16 @@ def test_edit_while_synthesis_is_running_withholds_the_answer(w, monkeypatch):
     assert not BrainStore().search("T1", "")
 
 
+def test_uninstall_purges_prior_knowledge_after_learning_is_disabled(w, monkeypatch):
+    w.send(evidence())
+    assert BrainStore().search("T1", "")
+    monkeypatch.setenv("SANDSTORM_SLACK_BRAIN", "0")
+    w.app = slack.create_slack_app(process_before_response=True)
+    w.responses["auth.test"] = RuntimeError("token already revoked")
+    w.send({"type": "app_uninstalled"}, event_id="Ev2")
+    assert not BrainStore().search("T1", "")
+
+
 @pytest.mark.parametrize(
     "event",
     [

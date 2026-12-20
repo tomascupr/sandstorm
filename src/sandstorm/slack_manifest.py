@@ -45,6 +45,7 @@ def load_manifest(*, http_url: str | None = None, search: bool = True, brain: bo
             item for item in features["slash_commands"] if item["command"] != "/brain"
         ]
         events = manifest["settings"]["event_subscriptions"]["bot_events"]
+        # Keep app_uninstalled so previously collected workspace records are purged.
         events[:] = [
             item
             for item in events
@@ -55,7 +56,6 @@ def load_manifest(*, http_url: str | None = None, search: bool = True, brain: bo
                 "channel_archive",
                 "channel_deleted",
                 "member_left_channel",
-                "app_uninstalled",
             }
         ]
     if not (search and brain):

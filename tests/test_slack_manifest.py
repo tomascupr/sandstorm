@@ -47,6 +47,7 @@ def test_print_manifest(http, brain, search):
     assert not {"message.groups", "message.mpim", "assistant_thread_started"} & set(events)
     assert "channels:join" not in scopes["bot"] and "files:write" in scopes["bot"]
     assert ("channels:read" in scopes["bot"]) == brain
+    assert "app_uninstalled" in events
     assert ("message.channels" in events) == brain
     assert ("/brain" in [item["command"] for item in features["slash_commands"]]) == brain
     assert ("search:read.public" in scopes["bot"]) == search
