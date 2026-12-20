@@ -52,7 +52,6 @@ _sandbox_creation_duration = None
 _agent_execution_duration = None
 _active_sandboxes = None
 _error_counter = None
-_queue_drop_counter = None
 _webhook_event_counter = None
 
 
@@ -86,8 +85,7 @@ def init(app: FastAPI | None = None) -> None:
     global _ENABLED, _tracer  # noqa: PLW0603
     global _request_counter, _request_duration  # noqa: PLW0603
     global _sandbox_creation_duration, _agent_execution_duration  # noqa: PLW0603
-    global _active_sandboxes, _error_counter, _queue_drop_counter  # noqa: PLW0603
-    global _webhook_event_counter  # noqa: PLW0603
+    global _active_sandboxes, _error_counter, _webhook_event_counter  # noqa: PLW0603
 
     if _ENABLED or not _is_enabled():
         return
@@ -183,11 +181,6 @@ def init(app: FastAPI | None = None) -> None:
         unit="1",
         description="Total errors",
     )
-    _queue_drop_counter = meter.create_counter(
-        "sandstorm.queue.drops",
-        unit="1",
-        description="Messages dropped due to full queue",
-    )
     _webhook_event_counter = meter.create_counter(
         "sandstorm.webhook.events",
         unit="1",
@@ -263,11 +256,6 @@ def sandbox_stopped() -> None:
 def record_error(*, error_type: str = "") -> None:
     if _error_counter:
         _error_counter.add(1, {"error_type": error_type})
-
-
-def record_queue_drop() -> None:
-    if _queue_drop_counter:
-        _queue_drop_counter.add(1)
 
 
 def record_webhook_event(*, event_type: str = "") -> None:

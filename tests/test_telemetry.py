@@ -27,7 +27,6 @@ def _reset_telemetry(monkeypatch):
     monkeypatch.setattr(telemetry_mod, "_agent_execution_duration", None)
     monkeypatch.setattr(telemetry_mod, "_active_sandboxes", None)
     monkeypatch.setattr(telemetry_mod, "_error_counter", None)
-    monkeypatch.setattr(telemetry_mod, "_queue_drop_counter", None)
     monkeypatch.setattr(telemetry_mod, "_webhook_event_counter", None)
 
 
@@ -70,7 +69,6 @@ class TestDisabledState:
         telemetry_mod.sandbox_started()
         telemetry_mod.sandbox_stopped()
         telemetry_mod.record_error(error_type="RuntimeError")
-        telemetry_mod.record_queue_drop()
         telemetry_mod.record_webhook_event(event_type="sandbox.started")
 
 
@@ -219,7 +217,6 @@ class TestEnabledState:
         assert telemetry_mod._agent_execution_duration is not None
         assert telemetry_mod._active_sandboxes is not None
         assert telemetry_mod._error_counter is not None
-        assert telemetry_mod._queue_drop_counter is not None
         assert telemetry_mod._webhook_event_counter is not None
 
     def test_get_tracer_returns_recording(self):
@@ -247,5 +244,4 @@ class TestEnabledState:
         telemetry_mod.sandbox_started()
         telemetry_mod.sandbox_stopped()
         telemetry_mod.record_error(error_type="SandboxException")
-        telemetry_mod.record_queue_drop()
         telemetry_mod.record_webhook_event(event_type="sandbox.started")

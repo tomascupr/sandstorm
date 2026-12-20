@@ -125,7 +125,10 @@ translation.
 
 - `sandstorm.requests`, `sandstorm.request.duration`, `sandstorm.errors`
 - `sandstorm.sandbox.creation.duration`, `sandstorm.sandboxes.active`
-- `sandstorm.agent.execution.duration`, `sandstorm.queue.drops`, `sandstorm.webhook.events`
+- `sandstorm.agent.execution.duration`, `sandstorm.webhook.events`
+
+The sandbox pauses event delivery when its queue fills. Remove
+`sandstorm.queue.drops` from dashboards built for the previous runner.
 
 ## Verify the connection
 
