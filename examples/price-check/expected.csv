@@ -1,0 +1,4 @@
+sku,item,previous_eur,current_eur,monthly_units,monthly_change_eur
+R01,Thermal rolls,2.40,2.70,400,120.00
+L01,Parcel labels,0.04,0.05,5000,50.00
+B01,Courier bags,0.25,0.23,2000,-40.00

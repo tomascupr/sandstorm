@@ -1,0 +1,6 @@
+{
+  "model": "sonnet",
+  "max_turns": 8,
+  "allowed_tools": ["Read", "Write"],
+  "system_prompt": "Compare the supplied quotes. Use the SKU as the join key, calculate price changes using the previous monthly quantities and show missing or new items separately. Do not invent missing quantities or assume substitute products are equivalent. Write requested files under /home/user."
+}
