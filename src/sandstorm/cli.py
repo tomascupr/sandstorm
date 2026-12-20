@@ -1291,58 +1291,114 @@ def trigger_list() -> None:
             click.echo(f"{t.name:<24} {t.type:<8} {details:<40} on-reaction")
 
 
+def _trigger_preview(trigger, fixture: Path | None) -> str:
+    """Render the same trigger prompt as an incoming event, without contacting any service."""
+    from .triggers import render_prompt
+
+    if trigger.type == "cron":
+        if fixture is not None:
+            raise click.UsageError("Cron triggers have no event data. Omit --fixture.")
+        return trigger.prompt
+
+    data = {}
+    if fixture is not None:
+        try:
+            with fixture.open("rb") as stream:
+                raw = stream.read(1_000_001)
+            if len(raw) > 1_000_000:
+                raise click.BadParameter("Limit fixtures to 1 MB.", param_hint="--fixture")
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise click.BadParameter(
+                "Provide a readable UTF-8 JSON file.", param_hint="--fixture"
+            ) from exc
+
+    def invalid(message: str) -> click.BadParameter:
+        return click.BadParameter(message, param_hint="--fixture")
+
+    if not isinstance(data, dict):
+        raise invalid("Expected a JSON object.")
+    if trigger.type == "webhook":
+        body, headers = data.get("body", {}), data.get("headers", {})
+        if data.keys() - {"body", "headers"}:
+            raise invalid("Webhook fixtures accept only body and headers.")
+        if not isinstance(body, dict) or not isinstance(headers, dict):
+            raise invalid("Both body and headers must be objects.")
+        if any(not isinstance(value, str) for value in headers.values()):
+            raise invalid("Header values must be strings.")
+        return render_prompt(trigger.prompt, body=body, headers=headers)
+
+    if data.keys() - {"message", "channel", "reaction"}:
+        raise invalid("Reaction fixtures accept only message, channel and reaction.")
+    message, channel = data.get("message", {}), data.get("channel", {})
+    if (
+        not isinstance(message, dict)
+        or message.keys() - {"text", "user"}
+        or any(not isinstance(value, str) for value in message.values())
+    ):
+        raise invalid("Use a message object with text and user strings.")
+    fallback = trigger.channels[0] if len(trigger.channels) == 1 else ""
+    if not isinstance(channel, dict) or channel.keys() - {"id"}:
+        raise invalid("Use a channel object with an id string.")
+    channel_id = channel.get("id", fallback)
+    if not isinstance(channel_id, str) or ("id" in channel and not channel_id.strip()):
+        raise invalid("channel.id must be a non-empty string.")
+    if trigger.channels and channel_id and channel_id not in trigger.channels:
+        raise invalid("The trigger excludes this channel.")
+    if data.get("reaction", trigger.emoji) != trigger.emoji:
+        raise invalid("The reaction must match the configured emoji.")
+    return render_prompt(
+        trigger.prompt, message=message, channel={"id": channel_id}, reaction=trigger.emoji
+    )
+
+
 @trigger.command("test")
 @click.argument("name")
-def trigger_test(name: str) -> None:
-    """Fire a trigger by name (skips cron / webhook auth — runs the prompt directly)."""
-    load_dotenv()
+@click.option("--dry-run", is_flag=True, help="Preview the trigger prompt offline, without keys.")
+@click.option(
+    "--fixture",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON event data for a webhook or reaction preview. Requires --dry-run.",
+)
+def trigger_test(name: str, dry_run: bool, fixture: Path | None) -> None:
+    """Run NAME directly with live tools, or use --dry-run to preview the template."""
     from .config import load_sandstorm_config
     from .triggers import load_triggers
 
-    config = load_sandstorm_config()
-    if config is None:
-        click.echo("No sandstorm.json in the current directory.", err=True)
-        raise SystemExit(1)
-
+    if fixture is not None and not dry_run:
+        raise click.UsageError("--fixture requires --dry-run.")
     try:
+        config = load_sandstorm_config()
+        if config is None:
+            raise click.ClickException("No sandstorm.json in the current directory.")
         triggers = load_triggers(config)
     except ValueError as exc:
-        click.echo(f"Invalid triggers: {exc}", err=True)
-        raise SystemExit(1) from exc
+        raise click.ClickException(str(exc)) from exc
 
     match = next((t for t in triggers if t.name == name), None)
     if match is None:
         choices = ", ".join(t.name for t in triggers) or "(none)"
-        click.echo(
-            f"Unknown trigger {name!r}. Defined triggers: {choices}",
-            err=True,
-        )
-        raise SystemExit(1)
+        raise click.ClickException(f"Unknown trigger {name!r}. Defined triggers: {choices}")
+    if dry_run:
+        prompt = _trigger_preview(match, fixture)
+        if not prompt.strip():
+            raise click.ClickException("The rendered prompt is empty. Check --fixture values.")
+        click.echo(f"Dry run of {match.name} ({match.type}). No agent started.", err=True)
+        click.echo(prompt)
+        return
 
-    from .models import QueryRequest
-    from .sandbox import run_agent_in_sandbox
-
-    request = QueryRequest(
+    load_dotenv()
+    click.echo(
+        "Live run. The agent can use configured tools and incur charges. "
+        "Running the original prompt without event data or Slack approvals.",
+        err=True,
+    )
+    request = _cli_request(
         prompt=match.prompt,
-        model=None,
-        max_turns=None,
-        timeout=None,
-        files=None,
-        anthropic_api_key=None,
-        e2b_api_key=None,
-        openrouter_api_key=None,
         team_id="__trigger__",
         user_id=match.name,
     )
-
-    async def _run() -> None:
-        async for line in run_agent_in_sandbox(request, f"trigger-{match.name}"):
-            _print_event(line)
-
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt as exc:
-        raise SystemExit(130) from exc
+    _run_cli_agent(request, f"trigger-{match.name}", json_output=False)
 
 
 @cli.group()

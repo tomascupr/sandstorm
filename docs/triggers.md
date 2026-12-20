@@ -1,162 +1,158 @@
 # Triggers
 
-Triggers fire agent runs from three sources without a human typing in Slack or
-running `ds` on their laptop. Configure them in `sandstorm.json` under the
-`triggers` array.
+Use a Slack reaction to request a draft in a thread, a webhook to handle
+an event from another service, or a cron schedule for recurring work.
+Define each job in the `triggers` array of `sandstorm.json`. Give each
+trigger a unique name. Start with a prompt you can inspect offline.
 
-Three types:
+## Preview a reaction
 
-1. **cron**: a schedule that fires at regular intervals. Supports sub-hourly
-   ("every minute" works). Useful for daily digests, hourly pulls, weekly
-   reviews.
-2. **webhook**: a public HTTP endpoint that fires when something calls it.
-   Useful for "when a GitHub issue opens, triage it" or "when Managed Agents
-   signals session.status_idled, take the next step."
-3. **reaction**: an emoji reaction on a Slack message fires the agent with the
-   message as context. Useful for "react :robot_face: to summarise any
-   message."
-
-## Security first (read this before deploying webhooks)
-
-Webhook triggers mount a public `POST /triggers/<path>` endpoint on the
-Sandstorm server. Anything with the URL can fire the trigger unless you
-configure a secret.
-
-Always set a `secret`:
+Save this example as `sandstorm.json` in an empty directory.
 
 ```json
 {
-  "name": "github-issue-triage",
-  "type": "webhook",
-  "path": "/triggers/github-issue",
-  "secret": "${GITHUB_WEBHOOK_SECRET}",
-  "prompt": "Triage: {{body.issue.title}}"
+  "triggers": [
+    {
+      "name": "rollout",
+      "type": "reaction",
+      "emoji": "clipboard",
+      "channels": ["C123"],
+      "prompt": "Draft the rollout steps for this decision by {{message.user}} in {{channel.id}}. Flag unassigned work.\n\n{{message.text}}"
+    }
+  ]
 }
 ```
 
-Callers must send `X-Sandstorm-Trigger-Secret: <secret>`. Constant-time
-comparison; wrong or missing header returns HTTP 401.
-
-If you omit `secret`, Sandstorm logs a warning on startup and the endpoint
-accepts any unauthenticated POST. Don't expose that to the public internet.
-
-## Cron examples
-
-```json
-"triggers": [
-  {
-    "name": "daily-standup",
-    "type": "cron",
-    "schedule": "0 9 * * MON-FRI",
-    "prompt": "Post today's standup summary to #eng"
-  },
-  {
-    "name": "hourly-support-digest",
-    "type": "cron",
-    "schedule": "0 * * * *",
-    "prompt": "Summarise any new support tickets from the last hour"
-  },
-  {
-    "name": "minute-heartbeat",
-    "type": "cron",
-    "schedule": "* * * * *",
-    "prompt": "Heartbeat"
-  }
-]
-```
-
-Sub-hourly is supported. Managed Agents' Routines product enforces a 1-hour
-minimum; Sandstorm goes down to `* * * * *`.
-
-## Webhook examples
-
-### Generic JSON payload
+Save a synthetic Slack event as `decision.json`.
 
 ```json
 {
-  "name": "github-issue",
-  "type": "webhook",
-  "path": "/triggers/github-issue",
-  "secret": "${GH_WEBHOOK_SECRET}",
-  "prompt": "Triage: {{body.issue.title}}\n\n{{body.issue.body}}"
+  "message": {"text": "Decision. Pilot pickup lockers at North depot on Friday.", "user": "U456"},
+  "channel": {"id": "C123"},
+  "reaction": "clipboard"
 }
 ```
-
-Fire it:
 
 ```bash
-curl -X POST https://your-host/triggers/github-issue \
-  -H "X-Sandstorm-Trigger-Secret: $GH_WEBHOOK_SECRET" \
-  -H "Content-Type: application/json" \
-  -d '{"issue": {"title": "Login broken", "body": "Users see 500 on /login"}}'
+ds trigger list
+ds trigger test rollout --dry-run --fixture decision.json
 ```
 
-### Managed Agents interop
+The preview prints the rendered prompt to stdout and its status to stderr.
+It needs no keys, calls no tools and creates no sandbox or run record.
+Look for quoted evidence such as
+`<trigger_value path="channel.id">C123</trigger_value>`. The preview
+checks the template and event shape. It cannot verify Slack access, model
+output, tool behavior or delivery.
 
-Point Managed Agents' `session.status_idled` webhook at Sandstorm:
+To run this in Slack, replace `C123` with a channel ID, invite the app,
+enable `reaction_added` and grant `reactions:read` as described in the
+[Slack setup guide](slack.md). React with 📋 to an accessible message.
+Sandstorm reads the exact message using `reactions.get` and replies in its
+thread. The person adding the reaction is the requester. The message's
+author can be someone else. Set `channels` explicitly to limit where a
+reaction runs. An omitted or empty list matches any accessible channel.
+
+## Preview rules
+
+`--fixture` requires `--dry-run` and a UTF-8 JSON object up to 1 MB.
+Use synthetic examples. Printed prompts can include anything you place in
+a template or referenced fixture field.
+
+| Trigger | Fixture fields | Template variables |
+| --- | --- | --- |
+| Reaction | `message` with string fields `text` and `user`, `channel` with a string `id`, and `reaction` | `{{message.text}}`, `{{message.user}}`, `{{channel.id}}`, `{{reaction}}` |
+| Webhook | `body` and `headers` objects. Header values must be strings. | `{{body.issue.title}}`, `{{headers.x-event-id}}` |
+| Cron | No fixture | The prompt is used verbatim |
+
+Reaction fixtures must match the configured emoji and channel selection.
+An omitted reaction defaults to the trigger's shortcode. The preview
+fills in the channel when the trigger names exactly one. Other missing
+values render as empty strings. The CLI reports an error for an empty
+rendered prompt. Use lowercase header names in templates.
+
+Webhook and reaction values are XML-escaped and wrapped in
+`trigger_value` elements. Treat them as untrusted evidence. Limit
+[enabled tools](configuration.md) to what the job needs.
+
+**Without `--dry-run`, `ds trigger test NAME` starts a real agent.**
+It uses the original prompt with placeholders intact, skips the event
+checks and runs with project tools. It can incur charges and make external
+changes. Slack approvals apply to Slack runs only. This command and
+the preview both return a nonzero exit code on failure.
+
+## Webhooks
+
+Add an entry like this to `triggers`. Choose a path that does not
+overlap a built-in route.
 
 ```json
 {
-  "name": "ma-session-idle-handler",
+  "name": "issue-triage",
   "type": "webhook",
-  "path": "/triggers/ma-idle",
-  "secret": "${MA_WEBHOOK_SECRET}",
-  "prompt": "MA session {{body.session_id}} went idle with status {{body.status}}. Review its output and post a summary."
+  "path": "/triggers/issue",
+  "secret": "${ISSUE_TRIGGER_SECRET}",
+  "prompt": "Prioritize {{body.issue.title}}. Explain why. Reference {{headers.x-event-id}}."
 }
 ```
 
-See `docs/managed-agents-interop.md` for the full pattern.
-
-## Reaction examples
+Save this fixture as `issue.json` and run
+`ds trigger test issue-triage --dry-run --fixture issue.json`.
 
 ```json
 {
-  "name": "summarize-on-robot",
-  "type": "reaction",
-  "emoji": "robot_face",
-  "channels": ["C0123456"],
-  "prompt": "Summarize the reacted message:\n\n{{message.text}}"
+  "body": {"issue": {"title": "Login fails after password reset"}},
+  "headers": {"X-Event-ID": "event-001"}
 }
 ```
 
-- `emoji`: Slack shortcode without colons (`robot_face`, not `:robot_face:`).
-- `channels`: optional whitelist. Omit to match the emoji in any channel the
-  bot is in.
-- The reacted-to message is fetched via `conversations.history` and exposed
-  as `{{message.text}}`, `{{message.user}}`, `{{channel.id}}`, `{{reaction}}`.
+For live delivery, put a random secret in `ISSUE_TRIGGER_SECRET` on
+the server and sender. Start or restart `ds serve`. The server reads
+`${ISSUE_TRIGGER_SECRET}` at startup. An unset, empty or malformed
+reference disables that route and logs an error. Literal secrets still
+work, but keep credentials out of version control.
 
-Requires the `reactions:read` scope in your Slack app manifest. v0.9.1 adds
-it; users upgrading from v0.9.0 need one reinstall to pick up all v0.9.1
-scope additions.
+**Omitting the secret or setting it to an empty string opens this route to
+any caller**, even with API authentication enabled. Set a secret for
+every exposed trigger. Send it over HTTPS in
+`X-Sandstorm-Trigger-Secret`. A missing or incorrect value on a protected
+route returns 401. Sandstorm excludes this header and common credential
+headers from templates. Avoid putting sensitive values into payloads or
+other headers. Rendered prompts enter run history.
 
-## Prompt templates
+This request starts a live run. The HTTP payload is the value of the
+fixture's `body` field. Send the headers separately.
 
-Placeholders use `{{source.path.to.value}}` and resolve against whichever
-sources are available for that trigger type:
+```bash
+curl --fail-with-body https://your-host.example/triggers/issue \
+  -H "X-Sandstorm-Trigger-Secret: $ISSUE_TRIGGER_SECRET" \
+  -H "X-Event-ID: event-001" \
+  -H "Content-Type: application/json" \
+  -d '{"issue":{"title":"Login fails after password reset"}}'
+```
 
-| Trigger | Available sources |
-| ------- | ----------------- |
-| cron    | (none) |
-| webhook | `body.*`, `headers.*` |
-| reaction | `message.*`, `channel.*`, `reaction` |
+Malformed JSON returns 400. An accepted event returns 202 while work
+continues in the background. Non-object JSON bodies are available as
+`body.raw`. Use a relay if the sender signs events under a different
+protocol. See the [Managed Agents handoff](managed-agents-interop.md).
 
-Missing keys render as empty strings. No Jinja, no eval, no code execution.
+## Cron
 
-## CLI
+For a weekday brief at 09:00 UTC, add an entry like this to `triggers`
+and check the next run with `ds trigger list`.
 
-- `ds trigger list`: show all configured triggers with next-fire time for
-  cron, secret status for webhooks, and emoji+channels for reactions.
-- `ds trigger test <name>`: fire a trigger by name on demand. Skips webhook
-  secret verification so you can test locally.
+```json
+{
+  "name": "weekday-brief",
+  "type": "cron",
+  "schedule": "0 9 * * MON-FRI",
+  "prompt": "Review unresolved issues using the configured tracker. Group them by owner."
+}
+```
 
-## Limits and caveats
-
-- v0.9.1 triggers are fire-and-forget. A cron instant missed while the
-  server is down is not replayed. Durable queues and retry semantics land
-  in v0.10.
-- Webhook triggers return HTTP 202 (accepted) and run the agent
-  asynchronously. If you need a synchronous response, call `POST /query`
-  directly instead.
-- Cron and reaction triggers do not carry files. Webhook triggers do not
-  upload the POST body as a file; use the prompt template to include what
-  you need.
+`ds serve` loads schedules and webhook routes at startup. Use one
+scheduler process to avoid duplicate runs. Schedules support minute
+intervals. Runs can overlap. Missed schedules are skipped during downtime,
+and accepted webhook jobs have no durable queue. Make operations safe to
+repeat and handle duplicate events upstream. Cron and webhook jobs have
+no default Slack recipient. Configure tools and delivery explicitly.
