@@ -1,1 +1,1 @@
-web: python -m uvicorn sandstorm.main:app --host 0.0.0.0 --port 8000
+web: exec python -m uvicorn sandstorm.main:app --workers 1 --host 0.0.0.0 --port "${PORT:-8000}"

@@ -1,0 +1,16 @@
+# Use after docker-compose.yml so relative paths resolve from the repository root.
+services:
+  sandstorm:
+    volumes:
+      - type: bind
+        source: ${SANDSTORM_PROJECT:-./examples/company-agent}/sandstorm.json
+        target: /app/sandstorm.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SANDSTORM_PROJECT:-./examples/company-agent}/skills
+        target: /app/skills
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,41 +1,52 @@
-# Sandstorm deploy templates
+# Deployment examples
 
-One-click deployment configurations. Pick the one closest to your infra.
+Start with the [deployment guide](../docs/deployment.md) for credentials,
+storage and network requirements. Run Compose from the repository root.
+The [base file](../docker-compose.yml) uses the image defaults and stores
+data in a named volume. Add the files below to customize one service.
+
+## Load a project
+
+This command mounts the [company agent example](../examples/company-agent/README.md)
+and its skills read-only. Add `SANDSTORM_SLACK_APPROVAL_TOOLS=Write` to
+`.env` before starting if you want to review Slack file writes.
+
+```sh
+docker compose -f docker-compose.yml -f deploy/docker-compose.project.yml up --build --wait
+```
+
+Set `SANDSTORM_PROJECT` in your shell or root `.env` to use another directory
+with a `sandstorm.json` and a `skills/` subdirectory. The
+[overlay](docker-compose.project.yml) mounts only these two paths.
+Set `"skills_dir": "skills"` in your configuration. If your project uses
+a different layout, adjust the two paths together. Grant UID 10001 read
+access to these files and directory traversal. Keep secrets in the root
+`.env` or your deployment's secret manager.
+
+Use the same `-f` flags for subsequent Compose commands. Recreate the service
+after replacing mounted files, changing environment variables or editing
+trigger definitions.
+
+See [Langfuse](../docs/observability.md#langfuse) to add local tracing.
 
 ## Railway
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/template/sandstorm)
+For a new service, select the repository root and its [Dockerfile](../Dockerfile).
+Keep the image start command and set `PORT=8000` and `WEB_CONCURRENCY=1`.
+Use one replica, disable sleeping and set [the health check](https://docs.railway.com/deployments/healthchecks)
+to `/health`. Supply credentials in service variables before exposing a domain.
 
-`railway.json` tells Railway to build from the repo's `Dockerfile` and serve
-on `$PORT`. Healthcheck hits `/health`.
+For durable state, mount a [volume](https://docs.railway.com/volumes) at
+`/app/.sandstorm`. Railway initially mounts volumes as root. Arrange ownership
+for UID/GID 10001 before relying on persistence. If that is unavailable,
+choose a host that can mount writable storage for the non-root image.
+Confirm the service user can create and remove a file on the volume. A green
+health check alone does not establish this.
 
-Required env vars (set in Railway's project settings):
-
-| Var                     | Required for                   |
-| ----------------------- | ------------------------------ |
-| `ANTHROPIC_API_KEY`     | any provider path               |
-| `E2B_API_KEY`           | sandbox execution               |
-| `SANDSTORM_API_KEY`     | recommended, enables `/query` auth |
-| `SLACK_BOT_TOKEN`       | Slack integration               |
-| `SLACK_SIGNING_SECRET`  | Slack HTTP mode                 |
-| `SLACK_APP_TOKEN`       | Slack Socket Mode (dev)         |
-
-After deploy, run `ds doctor` locally pointing at the Railway URL to verify
-end-to-end reachability, then `ds slack register` or `ds webhook register`
-for Slack/E2B callbacks.
-
-## Docker / Docker Compose
-
-The root `docker-compose.yml` runs sandstorm with a healthcheck on port 8000.
-Bring your own `.env` (see `.env.example`).
-
-## Self-host
-
-```sh
-pipx install duvo-sandstorm
-ds doctor                         # verify creds
-ds serve --host 0.0.0.0 --port 8000
-```
-
-Put it behind any reverse proxy (Caddy, nginx, Traefik). The SSE streaming
-endpoint needs `proxy_buffering off` or its nginx equivalent.
+[railway.json](railway.json) is a temporary migration aid for projects
+already configured to read `deploy/railway.json`. Its
+[shell wrapper](https://docs.railway.com/deployments/start-command)
+expands `$PORT` at runtime. Railway [retires this format on January 1, 2027](https://docs.railway.com/reference/config-as-code).
+Move settings to the service dashboard or use the
+[official infrastructure migration](https://docs.railway.com/infrastructure-as-code).
+Review the proposed project changes before applying them.

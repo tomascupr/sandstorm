@@ -5,7 +5,7 @@
     "dockerfilePath": "Dockerfile"
   },
   "deploy": {
-    "startCommand": "ds serve --host 0.0.0.0 --port $PORT",
+    "startCommand": "/bin/sh -c \"exec python -m uvicorn sandstorm.main:app --workers 1 --host 0.0.0.0 --port $PORT\"",
     "healthcheckPath": "/health",
     "healthcheckTimeout": 15,
     "restartPolicyType": "ON_FAILURE",
