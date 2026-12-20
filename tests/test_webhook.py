@@ -209,3 +209,48 @@ class TestAutoRegisterWebhook:
         monkeypatch.delenv("E2B_API_KEY", raising=False)
         result = main_mod._auto_register_webhook()
         assert result is None
+
+
+@pytest.mark.parametrize("body", [[None], "unexpected", [{"name": None}], [{"id": "test"}, None]])
+def test_cli_rejects_malformed_webhook_lists(monkeypatch, body):
+    monkeypatch.setenv("E2B_API_KEY", "example")
+    with patch("urllib.request.urlopen") as send:
+        send.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+        result = CliRunner().invoke(cli, ["webhook", "list"])
+    assert result.exit_code == 1 and "invalid webhook list" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_lists_only_public_fields_before_deleting_by_id(monkeypatch):
+    monkeypatch.setenv("E2B_API_KEY", "example")
+    row = {
+        "id": "webhook-1",
+        "name": "local",
+        "url": "https://private:password@service.example.org/webhooks/e2b?value=hidden",
+        "enabled": True,
+        "signatureSecret": "sensitive",
+    }
+    with patch("urllib.request.urlopen") as send:
+        send.return_value.__enter__.return_value.read.side_effect = [
+            json.dumps([row]).encode(),
+            b"",
+            b"[]",
+        ]
+        runner = CliRunner()
+        listing = runner.invoke(cli, ["webhook", "list"])
+        deletion = runner.invoke(cli, ["webhook", "delete", "webhook-1"])
+        empty = runner.invoke(cli, ["webhook", "list"])
+    assert listing.exit_code == deletion.exit_code == empty.exit_code == 0
+    assert "webhook-1" in listing.output and "service.example.org/webhooks/e2b" in listing.output
+    assert all(
+        value not in listing.output for value in ("private", "password", "hidden", "sensitive")
+    )
+    assert "webhook-1 deleted" in deletion.output and "No webhooks" in empty.output
+    assert [call.args[0].get_method() for call in send.call_args_list] == ["GET", "DELETE", "GET"]
+    assert send.call_args_list[1].args[0].full_url.endswith("/webhooks/webhook-1")
+
+
+def test_cli_reports_a_timeout_without_printing_the_destination():
+    with patch("urllib.request.urlopen", side_effect=TimeoutError("private")):
+        result = CliRunner().invoke(cli, ["webhook", "test", "https://example.org/?value=private"])
+    assert result.exit_code == 1 and "Error:" in result.stderr and "private" not in result.output

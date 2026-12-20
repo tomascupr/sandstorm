@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from http.client import HTTPException
-from urllib.parse import quote, urlsplit
+from urllib.parse import SplitResult, quote, urlsplit
 
 from e2b import ConnectionConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, Field
@@ -17,6 +17,10 @@ from pydantic import AliasChoices, AliasPath, BaseModel, Field
 def api_url(path: str) -> str:
     """Resolve the same E2B endpoint as sandbox creation, after loading project settings."""
     return f"{ConnectionConfig().api_url.rstrip('/')}/{path.lstrip('/')}"
+
+
+def _webhook_endpoint() -> str:
+    return api_url("/events/webhooks")
 
 
 class LifecycleEvent(BaseModel):
@@ -71,7 +75,7 @@ def webhook_request(
 
     Raises E2BApiError on HTTP errors or connection failures.
     """
-    url = (endpoint or api_url("/events/webhooks")) + path
+    url = (endpoint or _webhook_endpoint()) + path
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
     body = json.dumps(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -99,8 +103,8 @@ class WebhookRegistration:
     """Keep cleanup bound to the creating project across configuration reloads."""
 
     id: str
-    endpoint: str = field(repr=False)
     api_key: str = field(repr=False)
+    endpoint: str = field(default_factory=_webhook_endpoint, repr=False)
 
     def delete(self) -> None:
         webhook_request(
@@ -108,14 +112,25 @@ class WebhookRegistration:
         )
 
 
-def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> WebhookRegistration:
-    """Register one lifecycle receiver from a base URL or the full callback path."""
+def parse_callback(url: str) -> SplitResult:
+    """Validate a receiver address before registration, display or test delivery."""
     try:
         parts = urlsplit(url)
-        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.fragment:
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or parts.port == 0
+            or parts.fragment
+        ):
             raise ValueError
+        return parts
     except ValueError as exc:
         raise E2BApiError("URL must use http:// or https:// with a host and no fragment.") from exc
+
+
+def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> WebhookRegistration:
+    """Register one lifecycle receiver from a base URL or the full callback path."""
+    parts = parse_callback(url)
     path = parts.path.rstrip("/")
     if not path.endswith("/webhooks/e2b"):
         path += "/webhooks/e2b"
@@ -130,9 +145,9 @@ def register_webhook(api_key: str, url: str, secret: str, *, name: str) -> Webho
             "sandbox.lifecycle.killed",
         ],
     }
-    endpoint = api_url("/events/webhooks")
+    endpoint = _webhook_endpoint()
     result = webhook_request("POST", "", api_key, payload, endpoint=endpoint)
     webhook_id = result.get("id") if isinstance(result, dict) else None
     if not isinstance(webhook_id, str) or not webhook_id:
         raise E2BApiError("E2B returned no webhook ID. Check ds webhook list before retrying.")
-    return WebhookRegistration(webhook_id, endpoint, api_key)
+    return WebhookRegistration(webhook_id, api_key, endpoint)
