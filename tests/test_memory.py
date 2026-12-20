@@ -1,6 +1,7 @@
 """Tests for the user-scoped MemoryStore and its injection into agent config."""
 
 import json
+import stat
 
 import pytest
 
@@ -48,7 +49,7 @@ class TestRememberAndList:
 
 
 class TestForget:
-    def test_forget_substring_tombstones(self, tmp_path):
+    def test_forget_substring_erases(self, tmp_path):
         store = MemoryStore(path=tmp_path / "m.jsonl")
         store.remember("T1", "U1", "favourite db is postgres")
         store.remember("T1", "U1", "favourite lang is python")
@@ -109,13 +110,124 @@ class TestJsonlPersistence:
         s2 = MemoryStore(path=path)
         assert [m.text for m in s2.list("T1", "U1")] == ["kept"]
 
-    def test_tombstone_survives_reload(self, tmp_path):
+    def test_forgotten_text_absent_on_disk_and_after_reload(self, tmp_path):
         path = tmp_path / "m.jsonl"
         s1 = MemoryStore(path=path)
-        s1.remember("T1", "U1", "forget me")
+        memory = s1.remember("T1", "U1", "forget me")
         s1.forget("T1", "U1", "forget")
+        assert path.read_bytes() == b""
+        assert memory.deleted and not memory.text
         s2 = MemoryStore(path=path)
         assert s2.list("T1", "U1") == []
+
+    def test_private_modes_new_existing_and_replaced(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        store = MemoryStore(path)
+        first = store.remember("T1", "U1", "first")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        path.chmod(0o644)
+        reopened = MemoryStore(path)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        reopened.remember("T1", "U1", "second")
+        assert reopened.forget_by_id(first.id, team_id="T1", user_id="U1")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert b"first" not in path.read_bytes()
+        assert b"second" in path.read_bytes()
+
+    def test_legacy_cleanup_preserves_unrelated_and_malformed_rows(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        original = {
+            "id": "m1",
+            "team_id": "T1",
+            "user_id": "U1",
+            "text": "old deleted text",
+            "created_at": "2025-01-01",
+        }
+        other = {**original, "team_id": "T2", "text": "same ID in another workspace"}
+        malformed = b'\xff\n{"bad":42}\n{broken\n\n'
+        unknown = json.dumps({**other, "future": True}).encode() + b"\n"
+        keep = malformed + unknown + json.dumps(other).encode() + b"\n"
+        path.write_bytes(
+            (json.dumps(original) + "\n").encode() * 2
+            + keep
+            + json.dumps({**original, "deleted": True}).encode()
+            + b"\n"
+        )
+        store = MemoryStore(path)
+        assert store.list("T1", "U1") == []
+        assert store.list("T2", "U1")[0].text == other["text"]
+        assert path.read_bytes() == keep
+        assert store.forget("T2", "U1", "another") == 1
+        assert path.read_bytes() == malformed + unknown
+
+    def test_forget_multiple_records_only_in_visible_scopes(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        store = MemoryStore(path)
+        store.remember("T1", "U1", "erase personal")
+        store.remember("T1", "U1", "erase project", scope="channel", channel_id="C1")
+        store.remember("T1", "U1", "erase team", scope="team")
+        store.remember("T1", "U1", "erase C2", scope="channel", channel_id="C2")
+        store.remember("T1", "U2", "erase U2", scope="team")
+        store.remember("T2", "U1", "erase T2")
+        assert store.forget("T1", "U1", "erase", channel_id="C1") == 3
+        assert [json.loads(row)["text"] for row in path.read_bytes().splitlines()] == [
+            "erase C2",
+            "erase U2",
+            "erase T2",
+        ]
+
+    def test_failed_replace_keeps_memory_and_original_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "m.jsonl"
+        store = MemoryStore(path)
+        memory = store.remember("T1", "U1", "shared", scope="team")
+        before = path.read_bytes()
+
+        def fail(*args):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as mp:
+            mp.setattr("sandstorm.memory.os.replace", fail)
+            with pytest.raises(OSError, match="disk full"):
+                store.forget("T1", "U1", "shared")
+        assert path.read_bytes() == before
+        assert list(tmp_path.iterdir()) == [path]
+        assert not memory.deleted and store.list("T1", "U1") == [memory]
+        assert store.forget("T1", "U1", "shared") == 1
+        assert path.read_bytes() == b""
+
+    def test_compaction_preserves_unseen_and_later_appended_rows(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        store = MemoryStore(path)
+        store.remember("T2", "U1", "unseen")
+        store.remember("T1", "U1", "remove")
+        path.write_bytes(path.read_bytes().rstrip(b"\n"))
+        small_view = MemoryStore(path, maxlen=1)
+        store.remember("T2", "U1", "later")
+        assert small_view.forget("T1", "U1", "remove") == 1
+        assert [m.text for m in MemoryStore(path).list("T2", "U1")] == ["unseen", "later"]
+
+    def test_id_collision_does_not_cross_channels_or_authors(self, tmp_path):
+        path = tmp_path / "m.jsonl"
+        shared = {
+            "id": "m1",
+            "team_id": "T1",
+            "user_id": "U1",
+            "text": "first",
+            "created_at": "2025-01-01",
+            "scope": "channel",
+            "channel_id": "C1",
+        }
+        rows = [
+            shared,
+            {**shared, "user_id": "U2", "text": "other author"},
+            {**shared, "channel_id": "C2", "text": "other channel"},
+        ]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        store = MemoryStore(path)
+        assert store.forget_by_id(
+            "m1", team_id="T1", user_id="U1", scope="channel", channel_id="C1"
+        )
+        assert [json.loads(row) for row in path.read_bytes().splitlines()] == rows[1:]
 
     def test_malformed_lines_skipped(self, tmp_path):
         path = tmp_path / "m.jsonl"
@@ -194,7 +306,7 @@ class TestThreeLevelScope:
 
     def test_forget_by_id_requires_ownership(self, tmp_path):
         """UI callers that receive a memory_id from a payload must only be
-        able to tombstone their own memories. Used by the App Home Forget
+        able to erase their own memories. Used by the App Home Forget
         button to prevent cross-user deletion."""
         store = MemoryStore(path=tmp_path / "m.jsonl")
         alice = store.remember("T1", "UA", "alice fact", scope="user")
@@ -263,36 +375,34 @@ class TestThreeLevelScope:
         assert seen[0].channel_id is None
 
 
-class TestDequeEviction:
+class TestFifoEviction:
     def test_maxlen_evicts_oldest(self, tmp_path):
         store = MemoryStore(path=tmp_path / "m.jsonl", maxlen=3)
         for i in range(5):
             store.remember("T1", "U1", f"m{i}")
         memories = [m.text for m in store.list("T1", "U1")]
-        # Deque holds 3 latest; earlier entries evicted without tombstone
+        # The newest three entries survive both in memory and on disk.
         assert "m0" not in memories
         assert "m1" not in memories
         assert memories == ["m2", "m3", "m4"]
+        assert [m.text for m in MemoryStore(tmp_path / "m.jsonl").list("T1", "U1")] == memories
 
     def test_tombstone_for_evicted_entry_does_not_reenter(self, tmp_path):
-        """Regression: a tombstone written for a memory that was later evicted
-        from the deque must not re-enter storage on reload. Before the fix
-        the tombstone-record path appended the deleted record to the deque,
-        consuming a slot with a dead entry."""
+        """A legacy tombstone must never consume a slot on reload."""
         path = tmp_path / "m.jsonl"
         s1 = MemoryStore(path=path, maxlen=3)
-        # Create then delete the first entry (writes a tombstone line)
-        s1.remember("T1", "U1", "delete-me")
-        s1.forget("T1", "U1", "delete-me")
-        # Push enough new entries to evict the tombstone's id from the deque
+        old = s1.remember("T1", "U1", "delete-me")
         for i in range(5):
             s1.remember("T1", "U1", f"live-{i}")
+        with path.open("a") as out:
+            out.write(json.dumps({**old.to_dict(), "deleted": True}) + "\n")
 
         s2 = MemoryStore(path=path, maxlen=3)
         live = [m.text for m in s2.list("T1", "U1")]
         # All three slots hold real live entries; tombstone did not sneak in
         assert len(s2._memories) == 3
         assert "delete-me" not in live
+        assert b"delete-me" not in path.read_bytes()
         assert all(t.startswith("live-") for t in live)
 
 

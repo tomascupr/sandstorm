@@ -1,8 +1,7 @@
-"""User-scoped memory, JSONL-backed. Mirrors the RunStore shape in store.py.
+"""Explicit Slack memory in a single-worker JSONL store.
 
-Memories are append-only with tombstone records for deletes, so the storage file
-stays simple (`.sandstorm/memories.jsonl`). v0.9.1 extends the original
-single-level (team_id, user_id) design to three scopes:
+Writes append until the FIFO limit. Deletions and evictions replace the file
+atomically, removing every copy of the selected records. Three scopes exist:
 
 - ``user``: personal memory for (team_id, user_id) - original behaviour
 - ``channel``: memory shared across users in a single Slack channel
@@ -15,12 +14,14 @@ the prompt. Back-compat: rows without ``scope`` / ``channel_id`` load as
 ``scope="user"`` via dataclass defaults.
 """
 
-import contextlib
+from __future__ import annotations
+
 import json
 import logging
 import os
+import tempfile
 import uuid
-from collections import deque
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ _LOCAL_TEAM_ID = "__local__"
 _PRIVATE_FILE_MODE = 0o600
 
 MemoryScope = Literal["user", "channel", "team"]
+_Key = tuple[str, str, str, MemoryScope, str | None]
 
 
 @dataclass
@@ -43,49 +45,60 @@ class Memory:
     user_id: str
     text: str
     created_at: str  # ISO UTC
-    deleted: bool = False  # tombstone for forget()
+    deleted: bool = False  # Also recognizes tombstones in older JSONL files.
     scope: MemoryScope = "user"
     channel_id: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @property
+    def key(self) -> _Key:
+        channel = self.channel_id if self.scope == "channel" else None
+        return (self.id, self.team_id, self.user_id, self.scope, channel)
+
+
+def _private_open(path: str, flags: int) -> int:
+    fd = os.open(path, flags | os.O_NOFOLLOW, _PRIVATE_FILE_MODE)
+    try:
+        os.fchmod(fd, _PRIVATE_FILE_MODE)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _parse(raw: bytes) -> Memory | None:
+    try:
+        memory = Memory(**json.loads(raw))
+    except (ValueError, TypeError, RecursionError):
+        return None
+    fields = (memory.id, memory.team_id, memory.user_id, memory.text, memory.created_at)
+    if (
+        not all(isinstance(value, str) for value in fields)
+        or memory.scope not in ("user", "channel", "team")
+        or not isinstance(memory.deleted, bool)
+        or (memory.channel_id is not None and not isinstance(memory.channel_id, str))
+        or (memory.scope == "channel" and not memory.channel_id)
+    ):
+        return None
+    return memory
+
 
 class MemoryStore:
-    """In-memory deque + JSONL for persistence. Tombstone records encode deletes."""
+    """Keep the most recent records indexed by owner, scope and ID."""
 
     def __init__(self, path: str | Path = ".sandstorm/memories.jsonl", maxlen: int = 10_000):
         self._path = Path(path)
+        if maxlen < 1:
+            raise ValueError("maxlen must be positive")
         self._maxlen = maxlen
-        self._memories: deque[Memory] = deque(maxlen=maxlen)
-        self._index: dict[str, Memory] = {}
+        self._memories: OrderedDict[_Key, Memory] = OrderedDict()
         self._load_from_file()
 
     @staticmethod
     def _normalize_team_user(team_id: str | None, user_id: str | None) -> tuple[str, str]:
         return (team_id or _LOCAL_TEAM_ID, user_id or _LOCAL_TEAM_ID)
-
-    def _scope_matches(
-        self,
-        memory: Memory,
-        *,
-        team_id: str | None,
-        user_id: str | None,
-        channel_id: str | None,
-        scope: MemoryScope,
-    ) -> bool:
-        """True when `memory` belongs to the requested (team, user, channel, scope)."""
-        team, user = self._normalize_team_user(team_id, user_id)
-        if memory.scope != scope:
-            return False
-        if memory.team_id != team:
-            return False
-        if scope == "team":
-            return True
-        if scope == "channel":
-            return memory.channel_id == channel_id
-        # user scope
-        return memory.user_id == user
 
     def remember(
         self,
@@ -97,6 +110,8 @@ class MemoryStore:
         channel_id: str | None = None,
     ) -> Memory:
         team, user = self._normalize_team_user(team_id, user_id)
+        if scope not in ("user", "channel", "team"):
+            raise ValueError("Invalid memory scope")
         if scope == "channel" and not channel_id:
             raise ValueError("channel-scoped memory requires channel_id")
         memory = Memory(
@@ -108,12 +123,20 @@ class MemoryStore:
             scope=scope,
             channel_id=channel_id if scope == "channel" else None,
         )
+        row = (json.dumps(memory.to_dict()) + "\n").encode()
         if len(self._memories) == self._maxlen:
-            evicted = self._memories[0]
-            self._index.pop(evicted.id, None)
-        self._memories.append(memory)
-        self._index[memory.id] = memory
-        self._append_to_file(memory)
+            self._rewrite({next(iter(self._memories))}, append=row)
+            self._memories.popitem(last=False)
+        else:
+            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(self._path, "a+b", opener=_private_open) as file:
+                # Preserve a valid last row from a hand-edited file without a newline.
+                if file.tell():
+                    file.seek(-1, os.SEEK_END)
+                    if file.read(1) != b"\n":
+                        file.write(b"\n")
+                file.write(row)
+        self._memories[memory.key] = memory
         return memory
 
     def forget_by_id(
@@ -125,31 +148,12 @@ class MemoryStore:
         scope: MemoryScope = "user",
         channel_id: str | None = None,
     ) -> bool:
-        """Tombstone a specific memory by id, but only if it belongs to the
-        requesting (team, user, scope). Returns True when a record was
-        tombstoned; False when no matching record exists.
-
-        This is the safe target for UI callers (like the App Home Forget
-        button) where the memory id came from a payload the attacker can
-        influence.
-        """
+        """Only the author can erase a memory, including shared team or channel facts."""
         team, user = self._normalize_team_user(team_id, user_id)
-        memory = self._index.get(memory_id)
-        if memory is None or memory.deleted:
+        key = (memory_id, team, user, scope, channel_id if scope == "channel" else None)
+        if key not in self._memories:
             return False
-        if memory.team_id != team:
-            return False
-        if memory.scope != scope:
-            return False
-        if memory.user_id != user:
-            # Ownership gate: only the author can tombstone — applies to all
-            # scopes, so one tenant member can't wipe another's workspace-wide
-            # memory via a forged memory_id from any Block Kit payload.
-            return False
-        if scope == "channel" and memory.channel_id != channel_id:
-            return False
-        memory.deleted = True
-        self._append_to_file(memory)
+        self._erase({key})
         return True
 
     def forget(
@@ -161,7 +165,7 @@ class MemoryStore:
         scope: MemoryScope | None = None,
         channel_id: str | None = None,
     ) -> int:
-        """Tombstone any live memory whose text contains `substring`.
+        """Erase any live memory whose text contains `substring`.
 
         When `scope` is None, matches across user + channel + team scopes the
         caller can see. Matching is case-insensitive.
@@ -175,28 +179,18 @@ class MemoryStore:
         """
         team, user = self._normalize_team_user(team_id, user_id)
         needle = substring.lower()
-        deleted = 0
-        target_scopes: tuple[MemoryScope, ...] = (
-            (scope,) if scope is not None else ("user", "channel", "team")
-        )
-        for memory in list(self._memories):
-            if memory.deleted:
-                continue
-            if memory.scope not in target_scopes:
-                continue
-            if memory.team_id != team:
-                continue
-            if memory.user_id != user:
-                # Ownership gate: only the original author can tombstone.
-                continue
-            if memory.scope == "channel" and memory.channel_id != channel_id:
-                continue
-            if needle not in memory.text.lower():
-                continue
-            memory.deleted = True
-            self._append_to_file(memory)
-            deleted += 1
-        return deleted
+        keys = {
+            key
+            for key, memory in self._memories.items()
+            if memory.team_id == team
+            and memory.user_id == user
+            and (scope is None or memory.scope == scope)
+            and (memory.scope != "channel" or memory.channel_id == channel_id)
+            and needle in memory.text.lower()
+        }
+        if keys:
+            self._erase(keys)
+        return len(keys)
 
     def list(
         self,
@@ -211,37 +205,17 @@ class MemoryStore:
         When `scope` is None, returns the combined view: team + channel + user
         in that order (most general first, most specific last).
         """
-        if scope is not None:
-            return [
-                m
-                for m in self._memories
-                if not m.deleted
-                and self._scope_matches(
-                    m,
-                    team_id=team_id,
-                    user_id=user_id,
-                    channel_id=channel_id,
-                    scope=scope,
-                )
-            ]
-        # Combined view: team + channel + user
-        out: list[Memory] = []
-        for target_scope in ("team", "channel", "user"):
-            if target_scope == "channel" and not channel_id:
+        team, user = self._normalize_team_user(team_id, user_id)
+        visible: dict[MemoryScope, list[Memory]] = {"team": [], "channel": [], "user": []}
+        for memory in self._memories.values():
+            if memory.team_id != team or (scope is not None and memory.scope != scope):
                 continue
-            out.extend(
-                m
-                for m in self._memories
-                if not m.deleted
-                and self._scope_matches(
-                    m,
-                    team_id=team_id,
-                    user_id=user_id,
-                    channel_id=channel_id,
-                    scope=target_scope,  # type: ignore[arg-type]
-                )
-            )
-        return out
+            if memory.scope == "user" and memory.user_id != user:
+                continue
+            if memory.scope == "channel" and memory.channel_id != channel_id:
+                continue
+            visible[memory.scope].append(memory)
+        return [memory for group in visible.values() for memory in group]
 
     def as_prompt_prefix(
         self,
@@ -265,46 +239,61 @@ class MemoryStore:
         bullets = "\n".join(f"- {m.text}" for m in memories)
         return f"User memory (persisted across sessions):\n{bullets}\n\n"
 
-    def _append_to_file(self, memory: Memory) -> None:
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a") as f:
-                f.write(json.dumps(memory.to_dict()) + "\n")
-            # chmod is idempotent and cheap; applying every write avoids a
-            # TOCTOU window between file creation and the permissions fix.
-            with contextlib.suppress(OSError):
-                os.chmod(self._path, _PRIVATE_FILE_MODE)
-        except OSError:
-            logger.warning("MemoryStore: failed to write to %s", self._path, exc_info=True)
+    def _erase(self, keys: set[_Key]) -> None:
+        # Only acknowledge removal after the replacement reached disk.
+        self._rewrite(keys)
+        for key in keys:
+            memory = self._memories.pop(key)
+            memory.deleted = True
+            memory.text = ""
+
+    def _rewrite(self, keys: set[_Key], *, append: bytes = b"") -> None:
+        """Filter the file itself so unrecognized and out-of-view rows survive."""
+        with tempfile.TemporaryDirectory(dir=self._path.parent) as directory:
+            target = Path(directory) / self._path.name
+            with (
+                open(self._path, "rb", opener=_private_open) as source,
+                open(target, "xb", opener=_private_open) as temp,
+            ):
+                last = b"\n"
+                for raw in source:
+                    memory = _parse(raw)
+                    if memory is not None and memory.key in keys:
+                        continue
+                    temp.write(raw)
+                    last = raw
+                if append and not last.endswith(b"\n"):
+                    temp.write(b"\n")
+                temp.write(append)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(target, self._path)
 
     def _load_from_file(self) -> None:
         if not self._path.exists():
             return
+        deleted: set[_Key] = set()
         try:
-            with self._path.open() as f:
-                for raw in f:
-                    line = raw.strip()
-                    if not line:
+            with open(self._path, "rb", opener=_private_open) as file:
+                for raw in file:
+                    if not raw.strip():
                         continue
-                    try:
-                        data = json.loads(line)
-                        memory = Memory(**data)
-                        # Tombstone records overwrite the live copy (last-write-wins)
-                        if memory.id in self._index:
-                            self._index[memory.id].deleted = memory.deleted
-                            continue
-                        # A tombstone for an id that has been evicted from the
-                        # deque must not re-enter storage; it would burn a slot
-                        # and surface as a "deleted" entry in list() callers.
-                        if memory.deleted:
-                            continue
-                        self._memories.append(memory)
-                        self._index[memory.id] = memory
-                    except (json.JSONDecodeError, TypeError, KeyError):
+                    memory = _parse(raw)
+                    if memory is None:
                         logger.warning("MemoryStore: skipping malformed line in %s", self._path)
+                        continue
+                    key = memory.key
+                    if memory.deleted:
+                        deleted.add(key)
+                        self._memories.pop(key, None)
+                    elif key not in deleted:
+                        self._memories[key] = memory
+                        if len(self._memories) > self._maxlen:
+                            self._memories.popitem(last=False)
+            if deleted:
+                self._rewrite(deleted)
         except OSError:
-            logger.warning("MemoryStore: failed to read %s", self._path, exc_info=True)
-        self._index = {m.id: m for m in self._memories}
+            logger.warning("MemoryStore: failed to load or clean %s", self._path, exc_info=True)
 
 
 memory_store = MemoryStore()
