@@ -79,7 +79,7 @@ def get_env_value(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def _read_env_values(path: Path) -> dict[str, str]:
+def read_env_values(path: Path) -> dict[str, str]:
     """Read a dotenv file into trimmed string values."""
     if not path.is_file():
         return {}
@@ -96,7 +96,7 @@ def upsert_env_file(path: Path, name: str, value: str) -> bool:
     try:
         if private and path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o077:
             path.chmod(0o600)
-        if _read_env_values(path).get(name) == sanitized:
+        if read_env_values(path).get(name) == sanitized:
             return False
         set_key(path, name, sanitized, quote_mode="always" if private else "never")
         return True
@@ -107,7 +107,7 @@ def upsert_env_file(path: Path, name: str, value: str) -> bool:
 def _resolve_toolpack_env_vars(toolpack: ToolpackDefinition) -> dict[str, str]:
     """Resolve required env vars for a bundled toolpack."""
     values: dict[str, str] = {}
-    project_env = _read_env_values(Path.cwd() / ".env")
+    project_env = read_env_values(Path.cwd() / ".env")
     for name in toolpack.required_env_vars:
         value = project_env.get(name, "") or get_env_value(name)
         if not value:

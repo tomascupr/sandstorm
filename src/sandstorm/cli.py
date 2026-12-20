@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shlex
 import sys
 import urllib.request
@@ -11,7 +12,7 @@ import click
 
 from . import __version__
 from .cli_demo import demo
-from .cli_project import add, get_env_value, upsert_env_file
+from .cli_project import add, get_env_value, read_env_values, upsert_env_file
 from .cli_runs import _cli_request, _run_cli_agent, cancel, query, replay
 from .cli_slack import slack
 from .cli_webhook import webhook
@@ -147,26 +148,27 @@ def _write_scaffold(destination: Path, files: dict[str, str]) -> None:
         target.write_text(content, encoding="utf-8")
 
 
-def _resolve_init_env_values() -> tuple[dict[str, str], list[str]]:
-    """Resolve provider-specific env vars for `ds init`."""
+def _resolve_init_env_values(env_file: Path | None = None) -> tuple[dict[str, str], list[str]]:
+    """Match the settings available after entering the new project directory."""
+    from .models import resolve_provider
+
+    env = os.environ if env_file is None else {**read_env_values(env_file), **os.environ}
     values: dict[str, str] = {}
     missing: list[str] = []
 
-    e2b_api_key = get_env_value("E2B_API_KEY")
+    e2b_api_key = env.get("E2B_API_KEY", "").strip()
     if e2b_api_key:
         values["E2B_API_KEY"] = e2b_api_key
     else:
         missing.append("E2B_API_KEY")
 
-    from .models import resolve_provider
-
     try:
-        _, settings, required = resolve_provider()
+        _, settings, required = resolve_provider(env=env)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     values.update(settings)
     for name in _PROVIDER_ENV_KEYS:
-        if value := get_env_value(name):
+        if value := env.get(name, "").strip():
             values[name] = value
     return values, [*missing, *required]
 
@@ -183,10 +185,6 @@ def _uses_default_openrouter_base_url(env_values: dict[str, str], missing: list[
 def _maybe_prompt_for_env_file(destination: Path) -> tuple[bool, list[str]]:
     """Prompt for missing provider settings and optionally write .env."""
     env_path = destination / ".env"
-    if env_path.exists():
-        click.echo("Skipped .env setup because the destination already has a .env file.")
-        return False, []
-
     env_values, missing = _resolve_init_env_values()
     if not missing:
         return False, []
@@ -219,7 +217,8 @@ def _print_init_next_steps(
     click.echo("\nNext steps")
     click.echo(f"  cd {shlex.quote(str(destination))}")
     if missing:
-        click.echo("  # Create .env using .env.example as a guide.")
+        if not (destination / ".env").exists():
+            click.echo("  # Create .env using .env.example as a guide.")
         click.echo("  # Set " + ", ".join(missing) + " in .env or your shell.")
     click.echo("  ds doctor")
     click.echo("  # Run a live task using your model provider and E2B.")
@@ -286,8 +285,6 @@ def init(starter_name: str | None, directory: Path | None, show_list: bool, forc
     Run ds init for guided setup. Pass a starter name to create its files
     without prompts. Use ds init --list to see available starters.
     """
-    load_dotenv()
-
     if show_list:
         if starter_name or directory is not None:
             raise click.UsageError("--list cannot be combined with starter arguments.")
@@ -331,10 +328,14 @@ def init(starter_name: str | None, directory: Path | None, show_list: bool, forc
     _validate_existing_destination(destination, force)
     _validate_scaffold_targets(destination, scaffold, force)
     _write_scaffold(destination, scaffold)
-    if interactive:
+    # Do not load the caller's .env. The next command runs inside the destination.
+    env_file = destination / ".env"
+    if env_file.exists():
+        click.echo("Kept the destination's existing .env file.")
+        env_written = False
+        _, missing = _resolve_init_env_values(env_file)
+    elif interactive:
         env_written, missing = _maybe_prompt_for_env_file(destination)
-    elif (destination / ".env").exists():
-        env_written, missing = False, []
     else:
         env_written = False
         _, missing = _resolve_init_env_values()

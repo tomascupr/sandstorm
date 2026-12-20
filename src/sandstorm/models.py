@@ -1,5 +1,6 @@
 import os
 import re
+from collections.abc import Mapping
 from posixpath import normpath
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -236,8 +237,8 @@ class QueryRequest(BaseModel):
         return self
 
 
-def _provider_enabled(name: str) -> bool:
-    value = os.getenv(name, "").strip().lower()
+def _provider_enabled(name: str, env: Mapping[str, str]) -> bool:
+    value = env.get(name, "").strip().lower()
     if value in {"", "0", "false", "no", "off"}:
         return False
     if value in {"1", "true", "yes", "on"}:
@@ -246,18 +247,23 @@ def _provider_enabled(name: str) -> bool:
 
 
 def resolve_provider(
-    anthropic_key: str | None = None, openrouter_key: str | None = None
+    anthropic_key: str | None = None,
+    openrouter_key: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, str], list[str]]:
     """Select one provider for a query, ds init or ds doctor, including missing settings."""
-    cloud = [name for name in PROVIDER_TOGGLE_KEYS if _provider_enabled(name)]
+    if env is None:
+        env = os.environ
+    cloud = [name for name in PROVIDER_TOGGLE_KEYS if _provider_enabled(name, env)]
     if len(cloud) > 1:
         raise ValueError("Enable only one cloud provider at a time.")
-    base = os.getenv("ANTHROPIC_BASE_URL", "").strip().rstrip("/")
+    base = env.get("ANTHROPIC_BASE_URL", "").strip().rstrip("/")
     # With no fixed endpoint, a caller's OpenRouter key takes precedence
     # over a fallback Anthropic key. Two keys at the same level favor Anthropic.
     if not openrouter_key or base:
-        anthropic_key = anthropic_key or os.getenv("ANTHROPIC_API_KEY")
-    openrouter_key = openrouter_key or os.getenv("OPENROUTER_API_KEY")
+        anthropic_key = anthropic_key or env.get("ANTHROPIC_API_KEY")
+    openrouter_key = openrouter_key or env.get("OPENROUTER_API_KEY")
     router = "https://openrouter.ai/api"
     values: dict[str, str] = dict.fromkeys(cloud, "1")
     if "CLAUDE_CODE_USE_VERTEX" in cloud:
@@ -270,23 +276,23 @@ def resolve_provider(
     elif "CLAUDE_CODE_USE_BEDROCK" in cloud:
         provider = "bedrock"
         required = ["AWS_REGION"]
-        if os.getenv("AWS_BEARER_TOKEN_BEDROCK"):
+        if env.get("AWS_BEARER_TOKEN_BEDROCK"):
             required.append("AWS_BEARER_TOKEN_BEDROCK")
         else:
             required.extend(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"])
-            if token := os.getenv("AWS_SESSION_TOKEN"):
+            if token := env.get("AWS_SESSION_TOKEN"):
                 values["AWS_SESSION_TOKEN"] = token
     elif "CLAUDE_CODE_USE_FOUNDRY" in cloud:
         provider = "foundry"
         resource = "ANTHROPIC_FOUNDRY_RESOURCE"
         key = "ANTHROPIC_FOUNDRY_API_KEY"
-        if os.getenv("ANTHROPIC_FOUNDRY_BASE_URL"):
+        if env.get("ANTHROPIC_FOUNDRY_BASE_URL"):
             resource = "ANTHROPIC_FOUNDRY_BASE_URL"
-        elif not os.getenv(resource) and (legacy := os.getenv("AZURE_FOUNDRY_RESOURCE")):
+        elif not env.get(resource) and (legacy := env.get("AZURE_FOUNDRY_RESOURCE")):
             values[resource] = legacy
-        if os.getenv("ANTHROPIC_FOUNDRY_AUTH_TOKEN"):
+        if env.get("ANTHROPIC_FOUNDRY_AUTH_TOKEN"):
             key = "ANTHROPIC_FOUNDRY_AUTH_TOKEN"
-        elif not os.getenv(key) and (legacy := os.getenv("AZURE_API_KEY")):
+        elif not env.get(key) and (legacy := env.get("AZURE_API_KEY")):
             values[key] = legacy
         required = [resource, key]
     elif base in {router, f"{router}/v1"} or (not base and openrouter_key and not anthropic_key):
@@ -295,7 +301,7 @@ def resolve_provider(
         if openrouter_key:
             values["OPENROUTER_API_KEY"] = openrouter_key
         required = ["OPENROUTER_API_KEY"]
-        if not openrouter_key and os.getenv("ANTHROPIC_AUTH_TOKEN"):
+        if not openrouter_key and env.get("ANTHROPIC_AUTH_TOKEN"):
             required = ["ANTHROPIC_AUTH_TOKEN"]
     elif base and base != "https://api.anthropic.com":
         provider = "custom base URL"
@@ -308,6 +314,6 @@ def resolve_provider(
         required = ["ANTHROPIC_API_KEY"]
 
     for name in required:
-        if value := os.getenv(name):
+        if value := env.get(name):
             values.setdefault(name, value)
     return provider, values, [name for name in required if not values.get(name)]
