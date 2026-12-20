@@ -1,89 +1,68 @@
-# Sandstorm vs the closed alternatives
+# Which company agent should you choose?
 
-This is the detailed version of the comparison table in the README. All claims
-here are structural, things that cannot easily change without a new product
-launch from the other side.
+**Build the AI that runs your company. Own it.**
 
-## vs Claude Managed Agents (Anthropic: April 2026)
+Sandstorm starts with a job that crosses teams. Operations agrees on a pilot in Slack.
+Engineering owns a test. Support still owes a sign-off. A week later, someone asks
+whether they can launch. The useful answer names who committed to what, links to the
+latest evidence and says which decision is still missing.
 
-Managed Agents is a hosted product that runs Claude agents in Anthropic-operated
-sandboxes. It's excellent when you want the fastest path from API key to a
-running agent and you're happy to stay on Anthropic's infra and model.
+Choose Sandstorm if you want to inspect and change **what the agent remembers, what
+counts as evidence and which actions require a person**. The project is
+[MIT licensed](../LICENSE). The company knowledge index is a local SQLite file.
+The Slack app, approval policy, skill files and execution code live in your checkout.
+You operate a service and pay for the model and E2B. The [runtime guide](faq-vs-managed-agents.md)
+explains where data travels.
 
-Where Sandstorm differs:
+## Compare the same job
 
-| Axis                        | Sandstorm                                          | Managed Agents                           |
-| --------------------------- | -------------------------------------------------- | ---------------------------------------- |
-| Runtime location            | Your infra (Railway / Fly / K8s / Docker / laptop) | Anthropic's infra only                   |
-| Models                      | Anthropic, OpenRouter, Vertex, Bedrock, Azure, any OpenAI-compatible base URL | Claude only                              |
-| Sandbox provider            | Configured runtime; E2B ships today                | Anthropic-operated                       |
-| Chat integration            | Slack bot in the repo                              | No chat wrappers                         |
-| Data flow                   | Everything stays in your network                   | Runtime traffic goes through Anthropic   |
-| Observability               | OTel → Langfuse / Phoenix / Langsmith / any OTLP   | Anthropic console only                   |
-| Pricing model               | Your Claude/OpenRouter/E2B bills                   | Token rates + $0.08/session-hour active  |
-| License                     | MIT                                                | Proprietary SaaS                         |
+This assessment uses product documentation and open repositories reviewed on
+20 December 2026. Features and access tiers change. We have no independent benchmark
+of these products' answer quality.
 
-**Pick Managed Agents when:** you want zero-infra, you're Anthropic-only, and
-data residency isn't a concern.
+| Product | When it makes sense | What to check in a pilot |
+| --- | --- | --- |
+| [Claude Tag](https://support.claude.com/en/articles/15594475-what-is-claude-tag) | You want a managed teammate in Slack. It can schedule its own follow-ups. Owners can edit channel and workspace memory and review task activity. | Ask it to follow up with Support next week. Sandstorm's private progress check runs on request. Operators can configure [scheduled tasks](triggers.md). |
+| [Viktor](https://viktor.com/docs/data-and-privacy) | You want a hosted agent with integrations, skills and routines. Its [Slack policy](https://viktor.com/legal/integrations) permits an initial look back of roughly 90 days when joining a channel. | Ask about a decision made before installation. Sandstorm starts learning on invitation. Eligible [live Slack search](https://docs.slack.dev/apis/web-api/real-time-search-api/) can find earlier public messages. |
+| [Grok Team Bots](https://docs.grok.com/grok-bot/team-bots) | You want shared workflows across Slack and other surfaces, with owner or manager review of collaborators' proposed lessons. Grok Bot also offers a [persistent cloud computer and handoffs between bots](https://docs.grok.com/grok-bot/overview). | Change a shared lesson, then run a task with someone else's account. Compare the review and credential model. Sandstorm learns eligible public references automatically and uses operator-configured integration credentials. |
+| [Sandstorm](../README.md) | You want to own the Slack application, knowledge rules and run history, reuse a skill across providers and decide when a tool pauses. | Change or forget a source, repeat the question, then decline a file write. Inspect both the Slack response and the stored data. |
 
-**Pick Sandstorm when:** you need self-host, multiple model providers, Slack
-out of the box, or your observability stack is not Anthropic's.
+For a shared agent, compare Grok **Team Bots** separately from
+[connecting a personal Grok Bot to Slack](https://docs.grok.com/grok-bot/slack).
+Shared memory, who can change it and whose apps a task uses matter more here than the model name.
 
-## vs Vercel Slack Agent Skill + Chat SDK (March 2026)
+## What we learned from open projects
 
-Vercel's pitch: `npx skills add vercel-labs/slack-agent-skill` then drive the
-wizard from Claude Code or Cursor. Good templates, fast path to a Slack agent.
+Several projects already build serious team agents. These are the design choices
+you can inspect, reuse or change in Sandstorm.
 
-Where Sandstorm differs:
+| Project | Design worth studying | How it shows up here |
+| --- | --- | --- |
+| [CopilotKit OpenBot](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/README.md#L90-L117) | Its MIT application template connects to a backend distributed as images and separately licensed Intelligence. It supports [external agents](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/docs/agent-frameworks.md#L18-L31), [approval cards](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/docs/approvals.md#L102-L152) and [routine previews](https://github.com/CopilotKit/OpenBot/blob/15adb74183b5605be75f019e93124f297f2470fb/api/openapi/bot-admin-routine-drafts.yaml#L209-L230). | Use the official [AG-UI adapter](openbot.md) for stateless text, [preview a trigger](triggers.md) without executing it and review a specific tool call in Slack. The full Slack agent works without an OpenBot service. |
+| [Supermemory Company Brain](https://github.com/supermemoryai/company-brain/tree/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2) | The Apache-2.0 app uses Supermemory for storage. Its [read scopes](https://github.com/supermemoryai/company-brain/blob/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2/src/brain/memory/read-scope.ts#L6-L31) and [handling of delayed edits](https://github.com/supermemoryai/company-brain/blob/3213a86a43c97b2950aaf7ef10f2ec0fdba757d2/src/brain/slack/event-store.ts#L300-L353) make good review cases. | [The index](../src/sandstorm/brain.py) tracks the original workspace, channel and message version. [Reads](../src/sandstorm/slack_brain.py) use current access. An old event cannot restore a forgotten entry. |
+| [Paradigm Centaur](https://github.com/paradigmxyz/centaur/tree/9726372e15fc64722ec55125bba8e244177434d2) | A Slack teammate running in Kubernetes sandboxes. Its [company-context skill](https://github.com/paradigmxyz/centaur/blob/9726372e15fc64722ec55125bba8e244177434d2/.agents/skills/company-context/SKILL.md) checks indexed context against live sources across systems. | Treat a match as a pointer. Sandstorm checks Slack twice, including before releasing a sourced answer. If approval lives in a separate system, a Slack-only progress check must leave it unconfirmed. |
+| [OpenClaw](https://docs.openclaw.ai/channels/slack) | Its [workspace memory](https://docs.openclaw.ai/concepts/memory) is readable Markdown. A person can inspect and edit what the agent uses. | Give people direct control. Use **Home → Browse knowledge** to inspect and change entries. Keep reusable procedures in [plain skill files](../examples/company-agent/skills/decision-to-rollout/SKILL.md). |
 
-| Axis                       | Sandstorm                              | Vercel Slack Agent Skill               |
-| -------------------------- | -------------------------------------- | -------------------------------------- |
-| Language                   | Python (FastAPI)                       | TypeScript (Next.js)                   |
-| Deploy target              | Anywhere that runs Python              | Tight Vercel + Workflow DevKit coupling |
-| Sandbox                    | Configured runtime; E2B ships today      | Vercel Sandbox                          |
-| Observability              | OTel to any backend                    | Vercel-native                           |
-| Replay & run archive       | Built in. `ds replay <run_id>`        | Not part of the template               |
-| Memory                     | JSONL, per (team_id, user_id)          | DIY                                    |
-| OSS license                | MIT                                    | Apache templates, product-tied runtime |
+## What to prove before choosing
 
-**Pick Vercel Slack Agent Skill when:** you're already on Vercel, your team
-lives in TypeScript, and you want managed durable execution via Workflow
-DevKit.
+Run [the locker pilot](../examples/company-agent/README.md) in a test channel.
+Use the same evidence for each product.
 
-**Pick Sandstorm when:** you want a Python stack, you need to run on
-infrastructure Vercel doesn't manage, or you want replay + memory as
-first-class features.
+1. **Find the decision.** Ask who owns the scanner test. A useful answer names Jo,
+   cites the original message and distinguishes Eli's offer from a commitment.
+2. **Control the audience.** Ask in another channel. Verify that the shared answer
+   contains no details from the source channel. Check the requester's private view.
+3. **Review the work.** Request a rollout file with approval required for `Write`.
+   Decline once. Approve a fresh request and inspect the file. Neither action counts
+   as Support signing off.
+4. **Check the outcome.** Post a passing scan result. Ask what is still blocked.
+   The remaining item is Support approval. Edit or forget the original decision
+   and confirm the next lookup reflects the change.
+5. **Change the runtime.** Reuse the same skill and policy with a second
+   [provider](multi-llm.md). Check tool use, citations, cost and latency again.
 
-## vs claude-code-slack-bot and friends (community projects)
-
-The cluster of OSS repos that run Claude Code in Slack
-(`mpociot/claude-code-slack-bot`, `dbenn8/claude-slack`, `41fred/claude-code-slack`,
-`lucidash/claude-slack-bridge`) all share one architectural decision: **Claude
-runs locally on the maintainer's machine or a dedicated daemon**, not in an
-isolated sandbox. That's fine for personal use; it's a non-starter for teams.
-
-Where Sandstorm differs:
-
-| Axis                       | Sandstorm                         | Local-daemon Slack bots        |
-| -------------------------- | --------------------------------- | ------------------------------ |
-| Where the agent runs       | Fresh sandbox per thread; E2B by default | Your laptop / a single daemon |
-| Blast radius of a bad prompt | Sandboxed, tear down or pause   | Whatever that laptop can reach |
-| Multi-user concurrency     | Per-thread sandbox pool           | Serialized via one process     |
-| Production deployment      | Docker / Railway / self-host      | "Keep my laptop on"            |
-
-**Pick a local-daemon bot when:** it's one user, one laptop, personal use only.
-
-**Pick Sandstorm when:** a team depends on it.
-
-## Structural moats, things the closed alternatives can't ship without rebuilding
-
-1. **Your infrastructure, your data.** Managed Agents can add more features but
-   can't move Anthropic's runtime into your VPC. Vercel's stack requires Vercel.
-2. **Any LLM.** Managed Agents is Claude-only by design. Sandstorm runs whatever
-   the Agent SDK's base URL + auth model accepts, that's most of the frontier.
-3. **Open observability surface.** Both closed products emit to their own consoles.
-   Sandstorm emits OTLP, point it anywhere.
-
-Those three are why "self-hosted, multi-provider, observable" is the structural
-Sandstorm pitch. Everything else (memory, replay, per-thread pause) is a feature
-that the closed products could ship tomorrow if they chose to.
+The longer-term goal is to carry one decision through assigned work, an authorized
+change and verified completion across systems. Today's built-in checks read Slack.
+Connecting another system requires a configured tool, suitable permissions and a
+separate action request. Sandstorm has no automatic cross-system reconciliation,
+personal OAuth broker or fleet of background workers.

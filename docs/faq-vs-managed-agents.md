@@ -1,48 +1,54 @@
-# When to pick Sandstorm vs the alternatives
+# Pick an agent runtime
 
-Short decision guide. If you recognize your constraint on the left, the right
-column tells you which way to go.
+For the Slack products and open alternatives, see the [company agent comparison](comparison.md).
+This guide covers the infrastructure behind them.
 
-## Picking the runtime
+## Who should run it?
 
-| Your constraint                                             | Pick                                     |
-| ----------------------------------------------------------- | ---------------------------------------- |
-| Zero-infra, Claude-only, no data-residency concerns         | **Claude Managed Agents**                |
-| You live in TypeScript and deploy to Vercel                 | **Vercel Slack Agent Skill + Chat SDK**  |
-| Data must stay on your network (VPC, on-prem, EU-only)      | **Sandstorm**                            |
-| You need GPT-5 / Gemini / DeepSeek / Qwen / Grok / Kimi     | **Sandstorm**                            |
-| You need Bedrock / Vertex / Azure Foundry                   | **Sandstorm**                            |
-| You want traces in Langfuse / Phoenix / Langsmith           | **Sandstorm**                            |
-| You want a Slack bot that ships with the framework          | **Sandstorm** or Vercel Slack Agent      |
-| You want one agent per laptop (personal automation)         | **claude-code-slack-bot** family         |
-| You want `ds replay` / run archive / session fork out of the box | **Sandstorm**                       |
+- **We want a managed Claude runtime.** Start with [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview).
+  Anthropic also documents a [self-hosted option](https://platform.claude.com/docs/en/managed-agents/self-hosted)
+  available by request. Check what runs inside your environment and what still calls an external service.
+- **We want the Slack app, knowledge rules, workflow code and approval policy in one repository.**
+  Run Sandstorm. The simplest setup is a long-lived Python process, a persistent volume,
+  an E2B account and a model endpoint. A small team must own configuration, upgrades and data retention.
+- **We are building our own chat experience in TypeScript.** Consider the
+  [Chat SDK Slack adapter](https://chat-sdk.dev/adapters/official/slack).
+  You choose the agent runtime and implement the workflows, memory boundaries and authorization.
+- **We already run OpenBot.** Try Sandstorm as a [connected text agent](openbot.md)
+  before changing your workspace. Use the Slack app directly to try the knowledge and file flows.
 
-## Can I migrate between them?
+## Where does our data go?
 
-- **From Managed Agents → Sandstorm:** swap the Anthropic endpoint for your
-  own `ds serve`; drop MCP server configs into `sandstorm.json`; the prompts,
-  tools, and skills transfer as-is.
-- **From Vercel Slack Agent → Sandstorm:** the Slack manifest is close;
-  replace the Next.js handler with a `ds slack start`; the Agent SDK options
-  map 1:1 because both use the same SDK under the hood.
-- **From Sandstorm → Managed Agents:** drop the sandbox layer and point the
-  Agent SDK at Anthropic's managed endpoint. You lose replay + memory +
-  per-thread pause.
+You host Sandstorm's API and local stores. A normal tool run sends the request, relevant
+files and the enabled tools' configuration to an E2B sandbox. The [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview)
+runs there and calls the selected model endpoint. A tool can send information to its own
+service. Ordinary Slack threads can resume a paused sandbox. Read the
+[deployment guide](deployment.md) before choosing a region or retention policy.
 
-## What if my situation changes?
+Sourced Slack answers use a fresh, tool-free sandbox. The model still receives the
+selected evidence. The optional learning classifier can send a candidate message to
+a separate model endpoint. Review those providers and any
+[telemetry exports](observability.md) before using internal data.
+A requirement that all computation stay on an isolated network would require a
+different execution arrangement.
 
-All three are layers on the same Agent SDK. If you start self-hosted and
-later want to move to Managed Agents, your prompts, tools, skills, and
-session IDs transfer. Sandstorm is explicitly designed not to be a trap, none of the positioning wedges (self-host, multi-provider, OTel) rely on
-proprietary file formats.
+## What can we take with us?
 
-## What Sandstorm is not
+| Item | How to move it |
+| --- | --- |
+| Prompts and [skill files](../examples/company-agent/skills/decision-to-rollout/SKILL.md) | Reuse the text. Recheck tool names, workspace paths, input limits and output expectations with a synthetic task. |
+| Model settings | Use [supported provider settings](multi-llm.md). Custom gateways must implement the Anthropic Messages interface. Test streaming and tool use for the exact model. |
+| [MCP tools](custom-mcps.md) | Recreate the server connection, secrets and least-privilege tool list on the destination. Review who owns the credentials. |
+| Slack app | Create a separate [test app](slack.md), compare permissions and test event delivery. Slack's [agent messaging migration](https://docs.slack.dev/ai/migrating-to-agent-messaging/) is one-way. |
+| Sessions, files and runs | Start a new session. Export approved inputs or outputs explicitly. [Replay](replay.md) uses saved task inputs in a fresh sandbox. It cannot transfer another runtime's session. |
+| Company knowledge | The local index points back to Slack. Keep the installation, workspace access and persistent volume together. Reassess permissions and old data before switching installations. |
 
-- Not a hosted SaaS (today). There's no `sandstorm.cloud` tier, deploy it
-  yourself. See the [deployment guide](deployment.md) for paths.
-- Not a Langchain / LangGraph / CrewAI competitor. It uses the Claude Agent
-  SDK for orchestration and focuses on the runtime + Slack + memory + replay
-  layer above it.
-- Not a computer-use agent (that's E2B Surf or the Claude Computer Use tool).
-  Sandstorm runs the Agent SDK in a sandboxed Linux environment with tool
-  access, not a virtual desktop.
+If you already operate both runtimes, [connect a Managed Agents session to a Sandstorm trigger](managed-agents-interop.md).
+The example uses a relay with signature checks, event deduplication and a narrowly scoped payload.
+
+## What should we budget for?
+
+Measure a representative week of tasks. Include model usage, sandbox time,
+storage, infrastructure, integrations, any optional classification and the time
+spent maintaining the service. Run history reports costs when the SDK supplies
+them. Compare the estimate with actual provider invoices before relying on it.
