@@ -1,5 +1,6 @@
 """Tests for the E2B webhook endpoint and auto-registration helpers."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -105,6 +106,38 @@ class TestWebhookEndpoint:
 
 
 class TestAutoRegisterWebhook:
+    @pytest.mark.parametrize("stage", ["startup", "running", "normal"])
+    def test_deregisters_on_every_server_exit(self, stage, monkeypatch, caplog):
+        monkeypatch.setattr(main_mod, "_WEBHOOK_SECRET", "")
+        monkeypatch.setenv("SANDSTORM_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("E2B_API_KEY", "local-key")
+        monkeypatch.setattr(
+            main_mod, "load_sandstorm_config", lambda: {"webhook_url": "https://example.org"}
+        )
+
+        async def run_server():
+            async with main_mod.lifespan(app):
+                if stage == "running":
+                    raise RuntimeError("interrupted")
+
+        with (
+            patch("sandstorm.main.register_webhook", return_value="example") as register,
+            patch("sandstorm.main.webhook_request") as deregister,
+            patch("sandstorm.main._setup_triggers", return_value=None) as setup,
+        ):
+            if stage == "startup":
+                setup.side_effect = RuntimeError("interrupted")
+            if stage == "normal":
+                asyncio.run(run_server())
+            else:
+                with pytest.raises(RuntimeError, match="interrupted"):
+                    asyncio.run(run_server())
+        register.assert_called_once_with(
+            "local-key", "https://example.org", "test-secret", name="sandstorm-auto"
+        )
+        deregister.assert_called_once_with("DELETE", "/example", "local-key")
+        assert "SANDSTORM_WEBHOOK_SECRET" not in caplog.text
+
     def test_manual_and_automatic_registration_match_and_keep_settings_private(
         self, monkeypatch, caplog
     ):

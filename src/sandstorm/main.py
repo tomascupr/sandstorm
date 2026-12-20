@@ -68,11 +68,11 @@ def _auto_register_webhook() -> str | None:
     config = load_sandstorm_config()
     webhook_url = config.get("webhook_url") if config else None
     api_key = os.environ.get("E2B_API_KEY", "")
+    _WEBHOOK_SECRET = os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
 
     if not webhook_url or not api_key:
         return None
 
-    _WEBHOOK_SECRET = os.environ.get("SANDSTORM_WEBHOOK_SECRET", "")
     if not _WEBHOOK_SECRET:
         _WEBHOOK_SECRET = secrets.token_hex(32)
         logger.info("Auto-generated webhook secret (set SANDSTORM_WEBHOOK_SECRET to persist)")
@@ -226,8 +226,8 @@ def _auto_deregister_webhook(webhook_id: str | None) -> None:
         api_key = os.environ.get("E2B_API_KEY", "")
         webhook_request("DELETE", f"/{webhook_id}", api_key)
         logger.info("Deregistered E2B webhook: id=%s", webhook_id)
-    except Exception:
-        logger.warning("Failed to deregister E2B webhook id=%s", webhook_id, exc_info=True)
+    except E2BApiError as exc:
+        logger.warning("Could not deregister E2B webhook id=%s: %s", webhook_id, exc)
 
 
 @asynccontextmanager
@@ -237,16 +237,19 @@ async def lifespan(app: FastAPI):
     except ValueError as e:
         logger.critical("Authentication validation failed: %s", e)
         raise
-    if not _WEBHOOK_SECRET:
-        logger.warning(
-            "SANDSTORM_WEBHOOK_SECRET not set — webhook signature verification disabled"
-        )
     webhook_id = _auto_register_webhook()
-    scheduler_task = await _setup_triggers(app)
-    yield
-    if scheduler_task is not None:
-        scheduler_task.cancel()
-    _auto_deregister_webhook(webhook_id)
+    if not _WEBHOOK_SECRET:
+        logger.warning("SANDSTORM_WEBHOOK_SECRET is unset. Webhook verification is disabled.")
+    try:
+        scheduler_task = await _setup_triggers(app)
+        try:
+            yield
+        finally:
+            if scheduler_task is not None:
+                scheduler_task.cancel()
+                await asyncio.gather(scheduler_task, return_exceptions=True)
+    finally:
+        _auto_deregister_webhook(webhook_id)
 
 
 app = FastAPI(
