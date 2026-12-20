@@ -37,7 +37,8 @@ def _make_fake_run_agent_in_sandbox(seen=None):
 
 
 def _disable_dotenv(monkeypatch):
-    monkeypatch.setattr("sandstorm.cli.load_dotenv", lambda: None)
+    for module in ("cli", "cli_runs", "cli_project", "cli_webhook"):
+        monkeypatch.setattr(f"sandstorm.{module}.load_dotenv", lambda: None)
 
 
 class TestCli:
